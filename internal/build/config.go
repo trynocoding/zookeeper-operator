@@ -1,0 +1,218 @@
+package build
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
+	"github.com/zookeeper-operator/zookeeper-operator/internal/ensemble"
+)
+
+// reservedConfigKeys are owned by the operator. Users must not override them in
+// spec.config.extra: doing so would let a CR break quorum, reconfiguration or probes.
+var reservedConfigKeys = map[string]struct{}{
+	"datadir":                       {},
+	"datalogdir":                    {},
+	"clientport":                    {},
+	"dynamicconfigfile":             {},
+	"standaloneenabled":             {},
+	"reconfigenabled":               {},
+	"admin.enableserver":            {},
+	"admin.serverport":              {},
+	"metricsprovider.classname":     {},
+	"metricsprovider.httpport":      {},
+	"metricsprovider.exportjvminfo": {},
+	"4lw.commands.whitelist":        {},
+	"ticktime":                      {},
+	"initlimit":                     {},
+	"synclimit":                     {},
+	"maxclientcnxns":                {},
+	"globaloutstandinglimit":        {},
+	"snapcount":                     {},
+	"preallocsize":                  {},
+	"autopurge.snapretaincount":     {},
+	"autopurge.purgeinterval":       {},
+	"quorumlistenonallips":          {},
+	"servercnxnfactory":             {},
+	"secureclientport":              {},
+	"portunification":               {},
+}
+
+// RenderZooCfg returns the static zoo.cfg. The membership lives in
+// /data/zoo.cfg.dynamic and is owned by ZooKeeper after bootstrap.
+func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
+	cfg := c.Spec.Config
+	purgeInterval, err := purgeIntervalHours(cfg.Autopurge.PurgeInterval)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+	line := func(key string, value any) {
+		fmt.Fprintf(&b, "%s=%v\n", key, value)
+	}
+
+	line("tickTime", cfg.TickTime)
+	line("initLimit", cfg.InitLimit)
+	line("syncLimit", cfg.SyncLimit)
+	line("dataDir", "/data")
+	if c.Spec.Storage.TransactionLog != nil {
+		line("dataLogDir", "/datalog")
+	}
+	line("clientPort", v1alpha1.DefaultClientPort)
+	line("maxClientCnxns", cfg.MaxClientCnxns)
+	line("globalOutstandingLimit", cfg.GlobalOutstandingLimit)
+	line("snapCount", cfg.SnapCount)
+	line("preAllocSize", cfg.PreAllocSize)
+	line("autopurge.snapRetainCount", cfg.Autopurge.SnapRetainCount)
+	line("autopurge.purgeInterval", purgeInterval)
+	line("admin.enableServer", cfg.AdminServer.Enabled)
+	line("admin.serverPort", cfg.AdminServer.Port)
+	if cfg.Metrics.Enabled {
+		line("metricsProvider.className", "org.apache.zookeeper.metrics.prometheus.PrometheusMetricsProvider")
+		line("metricsProvider.httpPort", cfg.Metrics.Port)
+		line("metricsProvider.exportJvmInfo", true)
+	}
+	whitelist := cfg.FourLetterWordWhitelist
+	if len(whitelist) == 0 {
+		whitelist = []string{"ruok", "srvr", "mntr"}
+	}
+	if !cfg.AdminServer.Enabled {
+		// With the AdminServer disabled, health and role detection use 4lw.
+		if !contains(whitelist, "ruok") || !contains(whitelist, "srvr") {
+			return "", fmt.Errorf("4lw.commands.whitelist must contain ruok and srvr when adminServer.enabled is false")
+		}
+	}
+	line("4lw.commands.whitelist", strings.Join(whitelist, ","))
+	line("dynamicConfigFile", "/data/zoo.cfg.dynamic")
+	line("reconfigEnabled", true)
+	line("standaloneEnabled", false)
+
+	keys := make([]string, 0, len(cfg.Extra))
+	for key := range cfg.Extra {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		lower := strings.ToLower(key)
+		_, reserved := reservedConfigKeys[lower]
+		if reserved || strings.HasPrefix(lower, "server.") ||
+			strings.HasPrefix(lower, "group.") || strings.HasPrefix(lower, "weight.") {
+			return "", fmt.Errorf("config.extra key %q is reserved by the operator", key)
+		}
+		line(key, cfg.Extra[key])
+	}
+	return b.String(), nil
+}
+
+func purgeIntervalHours(value string) (int, error) {
+	if value == "" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(value)
+	if err != nil {
+		return 0, fmt.Errorf("config.autopurge.purgeInterval %q is not a duration: %w", value, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("config.autopurge.purgeInterval must not be negative")
+	}
+	if d%time.Hour != 0 {
+		return 0, fmt.Errorf("config.autopurge.purgeInterval %q must be a whole number of hours", value)
+	}
+	return int(d / time.Hour), nil
+}
+
+// RenderLogback returns the logback.xml used by ZooKeeper 3.7+.
+func RenderLogback(level, format string) string {
+	if level == "" {
+		level = "INFO"
+	}
+	pattern := `%d{ISO8601} [myid:%X{myid}] %-5level [%thread] %logger{36} - %msg%n`
+	if format == "json" {
+		// logback-classic in the official image has no JSON encoder. This pattern is a
+		// deliberately small, dependency-free approximation; structured logging with
+		// proper field escaping is tracked for the observability milestone.
+		pattern = `{"ts":"%d{ISO8601}","level":"%level","logger":"%logger{36}","msg":"%msg"}%n`
+	}
+	return fmt.Sprintf(`<configuration>
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder>
+      <pattern>%s</pattern>
+    </encoder>
+  </appender>
+  <root level="%s">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+</configuration>
+`, pattern, level)
+}
+
+// RenderDynamicSeed renders the initial /data/zoo.cfg.dynamic content. It is only
+// written when the PVC does not already contain a dynamic config; after that ZooKeeper
+// owns the file.
+func RenderDynamicSeed(members []ensemble.Member) string {
+	sorted := append([]ensemble.Member(nil), members...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	var b strings.Builder
+	for _, member := range sorted {
+		b.WriteString(member.ServerLine())
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// ConfigHash returns a short, stable hash of the static config files. The dynamic seed
+// is intentionally excluded: scaling changes the seed but must not roll the ensemble.
+func ConfigHash(zooCfg, logback string) string {
+	sum := sha256.Sum256([]byte(zooCfg + "\x00" + logback))
+	return hex.EncodeToString(sum[:])[:16]
+}
+
+// RenderPodNameFQDN returns the stable per-pod DNS name.
+func RenderPodNameFQDN(clusterName, namespace, clusterDomain string, ordinal int32) string {
+	return fmt.Sprintf("%s-%d.%s-headless.%s.svc.%s",
+		clusterName, ordinal, clusterName, namespace, clusterDomain)
+}
+
+// SeedMembers builds the initial member list for a brand-new cluster.
+func SeedMembers(c *v1alpha1.ZookeeperCluster, clusterDomain string) []ensemble.Member {
+	members := make([]ensemble.Member, 0, c.Spec.Replicas)
+	for ordinal := int32(0); ordinal < c.Spec.Replicas; ordinal++ {
+		members = append(members, ensemble.Member{
+			ID:           ordinal + 1,
+			Host:         RenderPodNameFQDN(c.Name, c.Namespace, clusterDomain, ordinal),
+			Role:         "participant",
+			QuorumPort:   v1alpha1.DefaultQuorumPort,
+			ElectionPort: v1alpha1.DefaultElectionPort,
+			ClientPort:   v1alpha1.DefaultClientPort,
+		})
+	}
+	return members
+}
+
+// SeedFromConfig converts the live ensemble config into a seed.
+func SeedFromConfig(cfg *ensemble.Config) []ensemble.Member {
+	if cfg == nil {
+		return nil
+	}
+	return append([]ensemble.Member(nil), cfg.Members...)
+}
+
+func contains(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+// FormatProgress renders "done/total".
+func FormatProgress(done, total int) string {
+	return strconv.Itoa(done) + "/" + strconv.Itoa(total)
+}

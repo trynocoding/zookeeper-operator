@@ -1,0 +1,9 @@
+bin/
+*.tar
+*.tgz
+*.test
+coverage.out
+.DS_Store
+.idea/
+.vscode/
+.env

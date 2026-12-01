@@ -1,0 +1,220 @@
+package build
+
+import (
+	"strings"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
+	"github.com/zookeeper-operator/zookeeper-operator/internal/ensemble"
+)
+
+func testCluster() *v1alpha1.ZookeeperCluster {
+	return &v1alpha1.ZookeeperCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "zk", Namespace: "default", UID: "test-uid"},
+		Spec: v1alpha1.ZookeeperClusterSpec{
+			Replicas: 3,
+			Image: v1alpha1.ImageSpec{
+				Repository: "zookeeper",
+				Tag:        "3.9.7",
+				PullPolicy: corev1.PullIfNotPresent,
+			},
+			Config: v1alpha1.ConfigSpec{
+				TickTime:                2000,
+				InitLimit:               10,
+				SyncLimit:               5,
+				MaxClientCnxns:          60,
+				GlobalOutstandingLimit:  1000,
+				SnapCount:               100000,
+				PreAllocSize:            65536,
+				Autopurge:               v1alpha1.AutopurgeSpec{SnapRetainCount: 3, PurgeInterval: "6h"},
+				AdminServer:             v1alpha1.AdminServerSpec{Enabled: true, Port: 8080},
+				Metrics:                 v1alpha1.MetricsSpec{Enabled: true, Port: 7000},
+				FourLetterWordWhitelist: []string{"ruok", "srvr", "mntr"},
+			},
+			Storage: v1alpha1.StorageSpec{
+				Data: v1alpha1.StorageVolumeSpec{
+					Size:          resource.MustParse("5Gi"),
+					ReclaimPolicy: v1alpha1.ReclaimPolicyRetain,
+				},
+			},
+			Observability: v1alpha1.ObservabilitySpec{Logging: v1alpha1.LoggingSpec{Level: "INFO", Format: "plain"}},
+			Discovery:     v1alpha1.DiscoverySpec{Enabled: true},
+			Upgrade:       v1alpha1.UpgradeSpec{Strategy: v1alpha1.UpgradeStrategyRollingUpdate},
+		},
+	}
+}
+
+func TestRenderZooCfg(t *testing.T) {
+	cfg, err := RenderZooCfg(testCluster())
+	if err != nil {
+		t.Fatalf("RenderZooCfg: %v", err)
+	}
+	for _, want := range []string{
+		"dataDir=/data",
+		"clientPort=2181",
+		"dynamicConfigFile=/data/zoo.cfg.dynamic",
+		"reconfigEnabled=true",
+		"standaloneEnabled=false",
+		"admin.enableServer=true",
+		"admin.serverPort=8080",
+		"metricsProvider.httpPort=7000",
+		"4lw.commands.whitelist=ruok,srvr,mntr",
+		"autopurge.purgeInterval=6",
+	} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("zoo.cfg missing %q:\n%s", want, cfg)
+		}
+	}
+}
+
+func TestRenderZooCfgRejectsReservedExtra(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Config.Extra = map[string]string{"dataDir": "/somewhere"}
+	if _, err := RenderZooCfg(zc); err == nil {
+		t.Fatal("expected reserved key to be rejected")
+	}
+}
+
+func TestRenderZooCfgPurgeInterval(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Config.Autopurge.PurgeInterval = "90m"
+	if _, err := RenderZooCfg(zc); err == nil {
+		t.Fatal("expected non-whole-hour purge interval to be rejected")
+	}
+	zc.Spec.Config.Autopurge.PurgeInterval = "0"
+	cfg, err := RenderZooCfg(zc)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !strings.Contains(cfg, "autopurge.purgeInterval=0") {
+		t.Fatalf("purge interval 0 missing:\n%s", cfg)
+	}
+}
+
+func TestRenderDynamicSeedSorted(t *testing.T) {
+	seed := RenderDynamicSeed([]ensemble.Member{
+		{ID: 3, Host: "zk-2"},
+		{ID: 1, Host: "zk-0"},
+		{ID: 2, Host: "zk-1"},
+	})
+	lines := strings.Split(strings.TrimSpace(seed), "\n")
+	if len(lines) != 3 || !strings.HasPrefix(lines[0], "server.1=") || !strings.HasPrefix(lines[2], "server.3=") {
+		t.Fatalf("unexpected seed:\n%s", seed)
+	}
+	if !strings.Contains(lines[0], ";2181") {
+		t.Fatalf("seed missing client port: %s", lines[0])
+	}
+}
+
+func TestConfigHashChanges(t *testing.T) {
+	a := ConfigHash("tickTime=2000\n", "<logback/>")
+	b := ConfigHash("tickTime=3000\n", "<logback/>")
+	if a == b {
+		t.Fatal("config hash should change when config changes")
+	}
+	if a != ConfigHash("tickTime=2000\n", "<logback/>") {
+		t.Fatal("config hash should be deterministic")
+	}
+}
+
+func TestBuildStatefulSet(t *testing.T) {
+	zc := testCluster()
+	seed := SeedMembers(zc, "cluster.local")
+	res, err := Build(BuildInput{
+		Cluster:         zc,
+		Seed:            seed,
+		ClusterDomain:   "cluster.local",
+		SuperUserDigest: "super:abc",
+		Replicas:        3,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	sts := res.StatefulSet
+	if sts.Spec.PodManagementPolicy != "Parallel" {
+		t.Errorf("pod management policy = %s, want Parallel", sts.Spec.PodManagementPolicy)
+	}
+	if sts.Spec.UpdateStrategy.Type != "OnDelete" {
+		t.Errorf("update strategy = %s, want OnDelete", sts.Spec.UpdateStrategy.Type)
+	}
+	if len(sts.Spec.VolumeClaimTemplates) != 1 {
+		t.Errorf("volume claim templates = %d, want 1", len(sts.Spec.VolumeClaimTemplates))
+	}
+	if sts.Spec.Template.Annotations[RevisionAnnotation] == "" ||
+		sts.Spec.Template.Annotations[ConfigHashAnnotation] != res.ConfigHash {
+		t.Errorf("revision/config annotations missing: %v", sts.Spec.Template.Annotations)
+	}
+
+	zk := sts.Spec.Template.Spec.Containers[0]
+	if len(zk.Args) != 4 || zk.Args[2] != "/data/conf" {
+		t.Errorf("unexpected args: %v", zk.Args)
+	}
+	if !strings.Contains(zk.ReadinessProbe.Exec.Command[2], "server_state") {
+		t.Errorf("readiness probe does not read AdminServer JSON: %v", zk.ReadinessProbe.Exec.Command)
+	}
+	if !strings.Contains(sts.Spec.Template.Spec.InitContainers[0].Args[0], "/data/conf") {
+		t.Errorf("init container does not prepare a writable config dir")
+	}
+
+	if res.PodDisruptionBudget.Spec.MinAvailable.IntValue() != 2 {
+		t.Errorf("PDB minAvailable = %d, want 2", res.PodDisruptionBudget.Spec.MinAvailable.IntValue())
+	}
+	if res.Discovery == nil || res.Discovery.Data["ZOOKEEPER"] == "" {
+		t.Errorf("discovery ConfigMap not built")
+	}
+	if res.Discovery.Data["ZOOKEEPER_DISCOVERY_HASH"] == "" {
+		t.Errorf("discovery hash missing")
+	}
+}
+
+func TestBuildEphemeralStorage(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Storage.Data.Ephemeral = true
+	res, err := Build(BuildInput{
+		Cluster:       zc,
+		Seed:          SeedMembers(zc, "cluster.local"),
+		ClusterDomain: "cluster.local",
+		Replicas:      3,
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if len(res.StatefulSet.Spec.VolumeClaimTemplates) != 0 {
+		t.Fatalf("ephemeral cluster should not have PVC templates")
+	}
+	found := false
+	for _, volume := range res.StatefulSet.Spec.Template.Spec.Volumes {
+		if volume.Name == DataVolumeName && volume.EmptyDir != nil {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected data emptyDir volume")
+	}
+}
+
+func TestRenderZooCfgRejectsServerKey(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Config.Extra = map[string]string{"server.4": "zk-3:2888:3888"}
+	if _, err := RenderZooCfg(zc); err == nil {
+		t.Fatal("expected server.* key to be rejected")
+	}
+}
+
+func TestAdminServerDisabledRequires4lw(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Config.AdminServer.Enabled = false
+	zc.Spec.Config.FourLetterWordWhitelist = []string{"ruok"}
+	if _, err := RenderZooCfg(zc); err == nil {
+		t.Fatal("expected missing srvr whitelist to be rejected")
+	}
+	zc.Spec.Config.FourLetterWordWhitelist = []string{"ruok", "srvr"}
+	if _, err := RenderZooCfg(zc); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
