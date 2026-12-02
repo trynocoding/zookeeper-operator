@@ -116,7 +116,7 @@ ZooKeeper 的运维难点不在“起一个 StatefulSet”，而在下面几件�
 3. **所有写入都是 SSA。** 字段管理器固定为 `zookeeper-operator`；禁止 `CreateOrUpdate`/读改写。
 4. **安全不变量可执行。** quorum 公式写进 planner，任何会破坏不变量动作直接拒绝并给出 condition reason；PDB 默认值由公式推导。
 5. **事件驱动，时间为辅。** 子资源用 watch；只有“操作进行中”才用有上限的 `RequeueAfter`。
-6. **准入即失败（fail closed）。** 非法 spec 在 CRD CEL / validating webhook 被拒绝，不做静默纠正。
+6. **准入即失败（fail closed）。** 非法 spec 在 validating webhook 被拒绝，不做静默纠正。
 7. **可观测性是 API 的一部分。** 成员角色、leader、同步状态、配置版本、操作进度都进 status；关键转换发 Event。
 8. **升级和成员变更是可恢复状态机。** operator 重启后结合已持久化的加入和恢复记录重新观测，`status.operation` 展示对用户可见的进度。
 9. **标准工具链。** controller-runtime + kubebuilder 布局 + envtest + kustomize/helm，不造框架。
@@ -248,7 +248,7 @@ spec:
 | 字段 | 设计理由 |
 |---|---|
 | `spec.image` | 用户可精确控制镜像与 digest。CRD 默认 `zookeeper:3.9.3`；webhook 校验 tag 的 major.minor 在支持矩阵内。 |
-| `spec.config.*` | 只暴露常用、语义明确的键；`extra` 承接长尾。`dataDir`、`clientPort`、`server.*`、`dynamicConfigFile`、`standaloneEnabled`、`reconfigEnabled`、`admin.enableServer` 等保留键禁止用户覆盖（CEL/webhook 拒绝）。 |
+| `spec.config.*` | 只暴露常用、语义明确的键；`extra` 承接长尾。`dataDir`、`clientPort`、`server.*`、`dynamicConfigFile`、`standaloneEnabled`、`reconfigEnabled`、`admin.enableServer` 等保留键禁止用户覆盖（validating webhook 拒绝）。 |
 | `storage.data` / `storage.transactionLog` | 对应 `dataDir` / `dataLogDir`。事务日志独立卷是 ZooKeeper 的推荐实践。 |
 | `scheduling` | 显式字段优先于原始 `podTemplate`，保证 SSA 字段所有权与校验强度；覆盖 95% 场景。 |
 | `sidecars` / `extraVolumes` / `extraVolumeMounts` | 受控逃生口；禁止与 operator 保留的容器名/卷名/端口冲突。 |
@@ -330,16 +330,18 @@ zk    3/3    3         zk-0    3.9.3    5m
 
 - **静态默认值**放 CRD schema（`+kubebuilder:default`），不经过 webhook：`replicas=3`、镜像、存储大小、探测参数、4lw 白名单等。
 - **依赖其他字段的默认值**（如 `disruptionBudget.minAvailable`）只在控制器内存中计算，不写回 spec。
-- **CEL 校验**：
-  - `replicas >= 1`
-  - `storage.data.size` 必须是合法 quantity
-  - `config.extra` 不允许保留键
-  - `tls.client` 与 `tls.quorum` 只能引用同 namespace 的 Secret
-  - `upgrade.strategy` 枚举
-- **Webhook（仅当 CEL 表达不了时）**：
-  - 偶数副本给出 warning（`replicas=4` 不会拒绝，但会提示 quorum 成本）。
-  - 镜像 tag 的 ZooKeeper 版本与 operator 支持矩阵校验。
-  - `storage` 字段创建后不可变（`size` 允许扩容时除外，M5 实现 PVC 在线扩容）。
+- **OpenAPI 约束**只保留不依赖其他字段、且各 Kubernetes 版本语义一致的规则：类型、枚举、数值范围（`replicas` 1-255）、`MaxItems` / `MaxLength` / `MaxProperties`。
+- **不使用 CRD CEL**：`x-kubernetes-validations` 的成本预算和 `oldSelf` 行为随 Kubernetes 版本变化，且 map key 无法声明 `maxLength`，导致 `config.extra` 这类校验无法稳定安装。CRD 因此只承载静态 schema。
+- **Validating webhook** 承担全部跨字段与不可变校验：
+  - AdminServer / metrics 端口冲突，4lw 小写格式；
+  - `config.extra` 保留键与属性语法（复用 `RenderZooCfg` 的校验）；
+  - `jvm.extraOptions` 不得覆盖 skipACL / superDigest；
+  - ServiceMonitor / PrometheusRule 未实现时拒绝；
+  - `paused` 与 `stopped` 互斥，`stopped` 要求持久卷，PDB 下限不低于 quorum，AdminServer Service 必须为 ClusterIP；
+  - 存储容量、访问模式、卷模式、存储类、事务日志卷布局创建后不可变（更新时比较 old/new）。
+- **metadata-only 更新**（finalizer、审批注解）不重复校验旧 spec，避免历史对象无法删除或审批。
+- **证书与可用性**：`hack/webhook-certs.sh` 生成自签 CA 与服务端证书，不依赖 cert-manager；`failurePolicy: Fail`，证书缺失或服务不可用时 CR 写入被拒绝而不是绕过校验。
+- **暂未启用**：偶数副本 warning、镜像 tag 支持矩阵校验（后续里程碑）。
 - **不写回 spec**：这是硬性约束，代码评审必须拒绝任何 `client.Update(ctx, cr)` 修改 spec 的写法。
 
 ---
@@ -356,7 +358,8 @@ cmd/manager
        ├─ internal/ensemble          ZooKeeper 客户端（接口 + 真实实现）
        ├─ internal/discovery         版本矩阵 / discovery 数据
        └─ internal/conditions        条件计算
-api/v1alpha1                         类型 + CEL 标记 + 深拷贝
+api/v1alpha1                         类型 + OpenAPI 约束 + 深拷贝
+internal/webhook/v1alpha1            准入校验（跨字段、不可变、保留键）
 ```
 
 ### 5.2 调谐流水线

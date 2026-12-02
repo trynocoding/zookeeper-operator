@@ -89,13 +89,14 @@ flowchart TB
 
 - Go 1.24+
 - Docker
-- Kubernetes 1.28+（本机用 k3s/kind 均可）
+- Kubernetes 1.28+（本机用 k3s/kind 均可；不依赖 CRD CEL 校验特性）
 - `kubectl`
+- `openssl`（生成 webhook 自签证书）
 
 ### 构建与部署
 
 ```bash
-# 1. 生成 CRD / deepcopy / RBAC
+# 1. 生成 CRD / deepcopy / RBAC / webhook 配置
 make generate manifests
 
 # 2. 构建 operator 镜像
@@ -107,8 +108,13 @@ kind load docker-image zookeeper-operator:dev
 # docker save zookeeper-operator:dev -o /tmp/op.tar
 # ctr -n k8s.io images import /tmp/op.tar
 
-# 4. 部署 operator 与 CRD
-kubectl apply -k config/default
+# 4. 创建 webhook 证书并部署（make deploy 依次：生成证书 Secret、
+#    apply config/default、把 CA 注入 ValidatingWebhookConfiguration）
+make deploy
+# 等价分步：
+# make webhook-certs
+# kubectl apply -k config/default
+# make webhook-ca
 
 # 5. 创建 3 节点集群
 kubectl apply -f config/samples/zk_v1alpha1_zookeepercluster.yaml
@@ -146,6 +152,109 @@ kubectl patch zk zk --type merge -p '{"spec":{"operation":{"stopped":false}}}'
 # 暂停调谐（不改变现有资源）
 kubectl patch zk zk --type merge -p '{"spec":{"operation":{"paused":true}}}'
 ```
+
+### 手动审批升级
+
+```bash
+# 启用手动审批
+kubectl patch zk zk --type merge -p '{"spec":{"upgrade":{"strategy":"Manual"}}}'
+
+# 触发配置变更（不会立即滚动）
+kubectl patch zk zk --type merge -p '{"spec":{"config":{"syncLimit":4}}}'
+
+# 查看冻结的计划与批准阈值
+kubectl get zk zk -o jsonpath='{.status.operation.phase} {.status.operation.planHash}{"\n"}'
+
+# 按显示的 hash 批准；再次修改 spec 会生成新 hash，需要重新批准
+kubectl annotate zk zk zookeeper.operator.io/approve-upgrade=<planHash> --overwrite
+```
+
+### 准入 webhook
+
+跨字段校验由 validating webhook 执行，不依赖 CRD CEL，因此在 Kubernetes 1.28+ 上行为一致。覆盖：
+
+- AdminServer / metrics 端口与 2181、2888、3888 冲突，以及两者使用同一端口；
+- `config.extra` 保留键（dataDir、clientPort、`server.*`、`group.*`、`weight.*` 等）与非法属性语法；
+- `4lw.commands.whitelist` 必须是小写命令名；
+- `jvm.extraOptions` 不得覆盖 skipACL / superDigest；
+- ServiceMonitor / PrometheusRule 尚未实现；
+- `paused` 与 `stopped` 不能同时开启；
+- `disruptionBudget.minAvailable` 不得低于当前副本的 quorum；
+- `stopped` 要求数据卷和事务日志卷均为持久化卷；
+- AdminServer Service 必须为 ClusterIP；
+- 存储容量、访问模式、卷模式、存储类与事务日志卷布局创建后不可变。
+
+证书由 `hack/webhook-certs.sh` 生成自签 CA 与服务端证书，保存在
+`zookeeper-operator-system/zookeeper-operator-webhook-cert`，CA bundle 注入
+`zookeeper-operator-validating-webhook-configuration`。不依赖 cert-manager。
+
+```bash
+# 轮换证书（certwatcher 会自动重载，无需重启 Pod）
+make webhook-certs
+
+# 证书或服务异常时排查
+kubectl -n zookeeper-operator-system get endpoints zookeeper-operator-webhook-service
+kubectl -n zookeeper-operator-system logs deploy/zookeeper-operator | grep -i webhook
+kubectl get validatingwebhookconfiguration zookeeper-operator-validating-webhook-configuration -o yaml | grep caBundle
+```
+
+webhook 使用 `failurePolicy: Fail`：证书、Service 或 Operator 不可用时，CR 的创建和更新会被拒绝，避免绕过校验。metadata-only 更新（finalizer、审批注解）不会被已有 spec 的历史校验阻塞。
+
+### 数据保留与恢复
+
+`storage.*.reclaimPolicy` 默认 `Retain`。删除 CR 后 PVC 保留，重建同名 CR 时 Operator
+会安全阻塞并报告 `existing PVC ... requires explicit recovery`，不会擅自接管或启动。
+维护者确认卷归属后按以下步骤恢复：
+
+```bash
+NS=<namespace>
+
+# 1. 确认 PVC 仍在，并记录卷内已提交的成员配置版本
+kubectl -n "$NS" get pvc
+# 挂载任一 data PVC 读取最新 dynamic 配置（示例）
+cat <<'EOF' | kubectl -n "$NS" apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pvc-inspect
+spec:
+  restartPolicy: Never
+  containers:
+    - name: inspect
+      image: zookeeper:3.9.7
+      command: ["sleep", "600"]
+      volumeMounts:
+        - name: data
+          mountPath: /inspect
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: data-zk-0
+EOF
+kubectl -n "$NS" exec pvc-inspect -- sh -c 'ls -1 /inspect/conf/zoo.cfg.dynamic.* | sort -t. -k3 -V | tail -1'
+kubectl -n "$NS" exec pvc-inspect -- sh -c 'cat /inspect/conf/zoo.cfg.dynamic.<version>'
+kubectl -n "$NS" delete pod pvc-inspect
+
+# 2. 重建同名 CR（与保留卷的副本数、存储布局一致）
+kubectl apply -f config/samples/zk_v1alpha1_zookeepercluster.yaml
+# 此时状态应显示 existing PVC ... requires explicit recovery
+
+# 3. 写入恢复记录：原成员数量与已提交配置版本（十六进制，不带 0x）
+kubectl patch zk zk --subresource=status --type=merge \
+  -p '{"status":{"recoveryReplicas":3,"recoveryVersion":"10000016b"}}'
+
+# 4. 把 PVC 归属记录更新为新 CR 的 UID（对 data-* 与 datalog-* 卷都执行）
+CRUID=$(kubectl -n "$NS" get zk zk -o jsonpath='{.metadata.uid}')
+kubectl -n "$NS" label pvc -l app.kubernetes.io/instance=zk \
+  zookeeper.operator.io/cluster-uid="$CRUID" --overwrite
+
+# 5. 观察恢复：先按原成员形成 quorum，再回到期望副本数
+kubectl -n "$NS" get zk zk -o jsonpath='{.status.operation.phase} {.status.operation.message}{"\n"}'
+```
+
+恢复过程中 Operator 先以 `recoveryReplicas` 启动原投票成员，确认原配置可读且 quorum
+形成后才调谐新的副本目标。若无法确认原成员集合或配置版本，保持停机并人工核对卷内容，
+不要根据新目标猜测启动范围。`reclaimPolicy: Delete` 的卷不适用本流程。
 
 ### 三节点现场验证
 
@@ -220,12 +329,14 @@ spec:
 ## 目录结构
 
 ```
-api/v1alpha1/               API 类型、默认值/校验标记、deepcopy
+api/v1alpha1/               API 类型、OpenAPI 约束、deepcopy
 cmd/                        manager 入口
 internal/controller/        调谐器、plan、status、finalizer
 internal/build/             纯函数资源构造（zoo.cfg / STS / Service / PDB / discovery）
 internal/ensemble/          ZooKeeper 客户端（/zookeeper/config、AdminServer、reconfig）
-config/                     CRD / RBAC / manager / samples
+internal/webhook/v1alpha1/  准入校验（跨字段、不可变字段、保留键）
+config/                     CRD / RBAC / manager / webhook / samples
+hack/                       webhook 证书生成脚本
 docs/design/                设计文档与实现说明
 test/                       e2e 脚本（占位）
 ```
@@ -250,7 +361,9 @@ go test -race ./...
 - planner 的 bootstrap、成员变更阶段、停止恢复和不匹配成员表的阻塞；
 - status 的 Available / Degraded / ConfigurationReady / operation；
 - rollout victim 选择（follower 优先、leader 最后、排除非投票者、单节点保护）；
-- PVC 保留策略。
+- PVC 保留策略；
+- webhook 的端口冲突、保留键、4lw、JVM 安全属性、PDB 下限、停止持久化要求、
+  AdminServer ClusterIP 约束与存储布局不可变性。
 
 ---
 

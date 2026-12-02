@@ -41,7 +41,7 @@ PDB 使用当前已提交的多数派，下限覆盖仍被 PDB 选中的非投�
 
 | 领域 | 修复后的契约 |
 |---|---|
-| CRD 准入 | PVC 模板中的容量、存储类、访问模式、卷模式和持久化布局创建后保持不变。仅支持文件系统卷。校验启用端口之间的冲突、运维开关组合、PDB 覆盖值及未实现的监控开关。保留配置键和值必须经过验证与转义，避免覆盖渲染器管理的 ZooKeeper 属性。 |
+| CRD 准入 | 静态 schema（类型、枚举、范围、长度、容量）由 CRD OpenAPI 约束承载；跨字段与不可变校验由 validating webhook 执行，不使用 CEL。PVC 模板中的容量、存储类、访问模式、卷模式和持久化布局创建后保持不变。仅支持文件系统卷。校验启用端口之间的冲突、运维开关组合、PDB 覆盖值及未实现的监控开关。保留配置键和值必须经过验证与转义，避免覆盖渲染器管理的 ZooKeeper 属性。webhook 不可用时按 `failurePolicy: Fail` 拒绝写入。 |
 | 子资源应用 | 先校验已存在对象的控制者 UID，在确认控制权后才能强制 SSA。无主同名对象报告冲突，接管应为显式操作。遇到静态配置错误时，在工作负载资源写入前拒绝。 |
 | 删除与保留 | StatefulSet 和 Pod 删除遵循实际所有者链。PVC 使用稳定、可验证的 CR 归属记录和删除 UID 前置条件，同名、标签前缀及历史卷不足以授权删除。旧 PVC 的身份无法证实则保留并报告。缩容继续保留 PVC。 |
 | 管理身份 | 同 namespace 的凭据归属必须可验证。监听凭据事件，记录正在使用的凭据版本。丢失或被修改时报告明确条件，等待恢复原凭据。计划轮换需要独立协议，避免凭据变化与成员操作交叉。命名空间作用域部署使用相应范围的 RBAC。AdminServer 默认保留在集群内部。 |
@@ -72,3 +72,4 @@ PDB 使用当前已提交的多数派，下限覆盖仍被 PDB 选中的非投�
 - 在三副本上关闭 AdminServer 后完成滚动，三个成员均恢复 Ready。4lw `srvr` 显示一致的事务 epoch，并能区分 leader 与 follower。
 - 缩容后保留被移除 Pod 的测试 finalizer，StatefulSet 已是三副本时仍保持旧模板。移除测试 finalizer 后才发布新版本并开始滚动。
 - 重启断点覆盖了加入者尚未创建的阶段。ZooKeeper 已提交移除后、StatefulSet 缩容前的精确重启断点仍需独立注入验证。
+- 2026-12-02 将 CRD CEL 校验迁移到 validating webhook（自签证书，不依赖 cert-manager）。在 Kubernetes `v1.37.1`、ZooKeeper `3.9.7` 上验证：端口冲突、保留键 `config.extra.dataDir`、4lw 大写、JVM superDigest/skipACL 覆盖、未实现监控开关、`paused`+`stopped`、低于 quorum 的 PDB、非 ClusterIP AdminServer、存储容量/访问模式/存储类/事务日志布局变更共 13 项非法请求均在准入阶段被拒绝；合法创建、`3→5→3` 扩缩容、配置滚动和删除后 PVC 保留正常。metadata-only 更新不会重复校验历史 spec。
