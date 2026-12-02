@@ -1,0 +1,212 @@
+package v1alpha1
+
+import (
+	"context"
+	"testing"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	zkv1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
+)
+
+func validCluster() *zkv1.ZookeeperCluster {
+	return &zkv1.ZookeeperCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "zk", Namespace: "default"},
+		Spec: zkv1.ZookeeperClusterSpec{
+			Replicas: 3,
+			Config: zkv1.ConfigSpec{
+				TickTime:                2000,
+				InitLimit:               10,
+				SyncLimit:               5,
+				FourLetterWordWhitelist: []string{"ruok", "srvr", "mntr"},
+				AdminServer:             zkv1.AdminServerSpec{Enabled: true, Port: 8080},
+				Metrics:                 zkv1.MetricsSpec{Enabled: true, Port: 7000},
+			},
+			Storage: zkv1.StorageSpec{Data: zkv1.StorageVolumeSpec{
+				Size:             resource.MustParse("5Gi"),
+				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				VolumeMode:       corev1.PersistentVolumeFilesystem,
+				ReclaimPolicy:    zkv1.ReclaimPolicyRetain,
+				StorageClassName: stringPtr("local-path"),
+			}},
+		},
+	}
+}
+
+func stringPtr(value string) *string { return &value }
+
+func int32Ptr(value int32) *int32 { return &value }
+
+func TestValidateCreateAcceptsValidCluster(t *testing.T) {
+	zk := validCluster()
+	if err := invalid(zk, validateSpec(&zk.Spec)); err != nil {
+		t.Fatalf("valid cluster rejected: %v", err)
+	}
+}
+
+func TestValidateCreateRejectsPortConflicts(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(*zkv1.ConfigSpec)
+	}{
+		{"admin server uses client port", func(c *zkv1.ConfigSpec) { c.AdminServer.Port = 2181 }},
+		{"metrics uses quorum port", func(c *zkv1.ConfigSpec) { c.Metrics.Port = 2888 }},
+		{"admin and metrics share a port", func(c *zkv1.ConfigSpec) { c.AdminServer.Port = c.Metrics.Port }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			zk := validCluster()
+			tt.mutate(&zk.Spec.Config)
+			if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+				t.Fatal("expected a port conflict rejection")
+			}
+		})
+	}
+}
+
+func TestValidateCreateRejectsUppercaseFourLetterWord(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Config.FourLetterWordWhitelist = []string{"RUOK"}
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected uppercase 4lw entry to be rejected")
+	}
+}
+
+func TestValidateCreateRejectsReservedExtraKey(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Config.Extra = map[string]string{"dataDir": "/tmp"}
+	errs := validateSpec(&zk.Spec)
+	if len(errs) == 0 {
+		t.Fatal("expected reserved config.extra key to be rejected at admission")
+	}
+}
+
+func TestValidateCreateRejectsInvalidExtraSyntax(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Config.Extra = map[string]string{"bad=key": "value"}
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected invalid properties syntax to be rejected")
+	}
+}
+
+func TestValidateCreateRejectsJVMSecurityOverride(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.JVM.ExtraOptions = []string{"-Dzookeeper.skipACL=yes"}
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected JVM security override to be rejected")
+	}
+}
+
+func TestValidateCreateRejectsUnimplementedMetrics(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Observability.Metrics.ServiceMonitor = true
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected ServiceMonitor to be rejected")
+	}
+}
+
+func TestValidateCreateRejectsPausedAndStopped(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Operation = zkv1.OperationSpec{Paused: true, Stopped: true}
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected paused and stopped together to be rejected")
+	}
+}
+
+func TestValidateCreateRejectsPDBBelowQuorum(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.DisruptionBudget.MinAvailable = int32Ptr(1)
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected PDB below quorum to be rejected")
+	}
+	zk.Spec.DisruptionBudget.MinAvailable = int32Ptr(2)
+	if errs := validateSpec(&zk.Spec); len(errs) != 0 {
+		t.Fatalf("PDB at quorum rejected: %v", errs)
+	}
+}
+
+func TestValidateCreateRejectsStoppedWithEphemeralStorage(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Storage.Data.Ephemeral = true
+	zk.Spec.Operation.Stopped = true
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected stopped with ephemeral storage to be rejected")
+	}
+}
+
+func TestValidateCreateRejectsNonClusterIPAdminService(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Services.Admin.Type = corev1.ServiceTypeLoadBalancer
+	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
+		t.Fatal("expected non-ClusterIP AdminServer Service to be rejected")
+	}
+}
+
+func TestValidateUpdateRejectsImmutableVolumeFields(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		mutate func(*zkv1.ZookeeperClusterSpec)
+	}{
+		{"size", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.Size = resource.MustParse("10Gi") }},
+		{"access modes", func(s *zkv1.ZookeeperClusterSpec) {
+			s.Storage.Data.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}
+		}},
+		{"volume mode", func(s *zkv1.ZookeeperClusterSpec) {
+			s.Storage.Data.VolumeMode = corev1.PersistentVolumeBlock
+		}},
+		{"ephemeral", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.Ephemeral = true }},
+		{"storage class", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.StorageClassName = stringPtr("fast") }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			old := validCluster()
+			new := old.DeepCopy()
+			tt.mutate(&new.Spec)
+			if errs := validateImmutable(&old.Spec, &new.Spec); len(errs) == 0 {
+				t.Fatal("expected immutable volume field rejection")
+			}
+		})
+	}
+}
+
+func TestValidateUpdateRejectsTransactionLogLayoutChange(t *testing.T) {
+	old := validCluster()
+	new := old.DeepCopy()
+	new.Spec.Storage.TransactionLog = &zkv1.StorageVolumeSpec{Size: resource.MustParse("2Gi")}
+	if errs := validateImmutable(&old.Spec, &new.Spec); len(errs) == 0 {
+		t.Fatal("expected transaction log layout change to be rejected")
+	}
+}
+
+func TestValidateUpdateAllowsMetadataOnlyChange(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	old := validCluster()
+	old.Spec.Config.Extra = map[string]string{"dataDir": "/tmp"} // invalid spec from an older CRD
+	new := old.DeepCopy()
+	new.Annotations = map[string]string{"zookeeper.operator.io/approve-upgrade": "hash"}
+	if _, err := validator.ValidateUpdate(context.Background(), old, new); err != nil {
+		t.Fatalf("metadata-only update must not be blocked: %v", err)
+	}
+}
+
+func TestValidateUpdateAcceptsSpecChange(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	old := validCluster()
+	new := old.DeepCopy()
+	new.Spec.Replicas = 5
+	new.Spec.Config.SyncLimit = 4
+	if _, err := validator.ValidateUpdate(context.Background(), old, new); err != nil {
+		t.Fatalf("valid update rejected: %v", err)
+	}
+}
+
+func TestValidateCreateReturnsInvalidStatus(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	zk := validCluster()
+	zk.Spec.Config.AdminServer.Port = 2181
+	_, err := validator.ValidateCreate(context.Background(), zk)
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("error = %v, want an Invalid API error", err)
+	}
+}

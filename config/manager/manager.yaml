@@ -41,11 +41,18 @@ spec:
             - --health-probe-bind-address=:8081
             - --metrics-bind-address=:8080
             - --cluster-domain=cluster.local
+            - --webhook-cert-dir=/tmp/k8s-webhook-server/serving-certs
           ports:
             - name: metrics
               containerPort: 8080
             - name: health
               containerPort: 8081
+            - name: webhook
+              containerPort: 9443
+          volumeMounts:
+            - name: webhook-certs
+              mountPath: /tmp/k8s-webhook-server/serving-certs
+              readOnly: true
           livenessProbe:
             httpGet:
               path: /healthz
@@ -70,6 +77,11 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+      volumes:
+        - name: webhook-certs
+          secret:
+            secretName: zookeeper-operator-webhook-cert
+            optional: false
 ---
 apiVersion: v1
 kind: Service

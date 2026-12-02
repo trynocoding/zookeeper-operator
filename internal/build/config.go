@@ -135,9 +135,9 @@ func validFourLetterCommand(value string) bool {
 	return true
 }
 
-// validateJVMOptions rejects options that would override operator-managed
+// ValidateJVMOptions rejects options that would override operator-managed
 // security properties such as the superuser digest or ACL enforcement.
-func validateJVMOptions(options []string) error {
+func ValidateJVMOptions(options []string) error {
 	for _, option := range options {
 		if strings.HasPrefix(option, "-Dzookeeper.skipACL") ||
 			strings.HasPrefix(option, "-Dzookeeper.DigestAuthenticationProvider.superDigest=") {

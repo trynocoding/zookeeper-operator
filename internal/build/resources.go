@@ -46,7 +46,7 @@ type BuildInput struct {
 // clock or global state is consulted.
 func Build(in BuildInput) (*Resources, error) {
 	c := in.Cluster
-	if err := validateJVMOptions(c.Spec.JVM.ExtraOptions); err != nil {
+	if err := ValidateJVMOptions(c.Spec.JVM.ExtraOptions); err != nil {
 		return nil, err
 	}
 	zooCfg, err := RenderZooCfg(c)
