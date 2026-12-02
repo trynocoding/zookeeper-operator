@@ -102,15 +102,14 @@ spec:
                   extra:
                     additionalProperties:
                       type: string
-                    description: Extra contains additional zoo.cfg keys. The operator
-                      validates ZooKeeper properties syntax.
+                    description: |-
+                      Extra contains additional zoo.cfg keys. The operator validates ZooKeeper
+                      properties syntax and rejects keys it owns (dataDir, clientPort, server.*,
+                      group.*, weight.*, and the other rendered properties) in RenderZooCfg.
+                      The same check cannot be expressed as a CRD CEL rule within the Kubernetes
+                      CEL cost budget because map keys have no maxLength bound.
                     maxProperties: 128
                     type: object
-                    x-kubernetes-validations:
-                    - message: config.extra contains an operator-owned ZooKeeper key
-                      rule: self.all(k, !(k.lowerAscii() in ['datadir','datalogdir','clientport','dynamicconfigfile','standaloneenabled','reconfigenabled','admin.enableserver','admin.serverport','metricsprovider.classname','metricsprovider.httpport','metricsprovider.exportjvminfo','4lw.commands.whitelist','ticktime','initlimit','synclimit','maxclientcnxns','globaloutstandinglimit','snapcount','preallocsize','autopurge.snapretaincount','autopurge.purgeinterval','quorumlistenonallips','servercnxnfactory','secureclientport','portunification','skipacl','digestauthenticationprovider.superdigest'])
-                        && !k.lowerAscii().startsWith('server.') && !k.lowerAscii().startsWith('group.')
-                        && !k.lowerAscii().startsWith('weight.'))
                   fourLetterWordWhitelist:
                     default:
                     - ruok
@@ -120,7 +119,9 @@ spec:
                       FourLetterWordWhitelist is the list of enabled 4lw commands. Keep this minimal;
                       use the AdminServer for health and observability.
                     items:
+                      maxLength: 32
                       type: string
+                    maxItems: 32
                     type: array
                   globalOutstandingLimit:
                     default: 1000
@@ -256,7 +257,9 @@ spec:
                   extraOptions:
                     description: ExtraOptions are appended to SERVER_JVMFLAGS.
                     items:
+                      maxLength: 1024
                       type: string
+                    maxItems: 64
                     type: array
                   heapSize:
                     anyOf:

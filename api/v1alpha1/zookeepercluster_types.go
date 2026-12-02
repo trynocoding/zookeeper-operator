@@ -160,11 +160,16 @@ type ConfigSpec struct {
 	// FourLetterWordWhitelist is the list of enabled 4lw commands. Keep this minimal;
 	// use the AdminServer for health and observability.
 	// +kubebuilder:default={"ruok","srvr","mntr"}
+	// +kubebuilder:validation:MaxItems=32
+	// +kubebuilder:validation:items:MaxLength=32
 	FourLetterWordWhitelist []string `json:"fourLetterWordWhitelist,omitempty"`
 
-	// Extra contains additional zoo.cfg keys. The operator validates ZooKeeper properties syntax.
+	// Extra contains additional zoo.cfg keys. The operator validates ZooKeeper
+	// properties syntax and rejects keys it owns (dataDir, clientPort, server.*,
+	// group.*, weight.*, and the other rendered properties) in RenderZooCfg.
+	// The same check cannot be expressed as a CRD CEL rule within the Kubernetes
+	// CEL cost budget because map keys have no maxLength bound.
 	// +kubebuilder:validation:MaxProperties=128
-	// +kubebuilder:validation:XValidation:rule="self.all(k, !(k.lowerAscii() in ['datadir','datalogdir','clientport','dynamicconfigfile','standaloneenabled','reconfigenabled','admin.enableserver','admin.serverport','metricsprovider.classname','metricsprovider.httpport','metricsprovider.exportjvminfo','4lw.commands.whitelist','ticktime','initlimit','synclimit','maxclientcnxns','globaloutstandinglimit','snapcount','preallocsize','autopurge.snapretaincount','autopurge.purgeinterval','quorumlistenonallips','servercnxnfactory','secureclientport','portunification','skipacl','digestauthenticationprovider.superdigest']) && !k.lowerAscii().startsWith('server.') && !k.lowerAscii().startsWith('group.') && !k.lowerAscii().startsWith('weight.'))",message="config.extra contains an operator-owned ZooKeeper key"
 	Extra map[string]string `json:"extra,omitempty"`
 }
 
@@ -219,6 +224,8 @@ type JVMSpec struct {
 	HeapSize *resource.Quantity `json:"heapSize,omitempty"`
 
 	// ExtraOptions are appended to SERVER_JVMFLAGS.
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=1024
 	ExtraOptions []string `json:"extraOptions,omitempty"`
 }
 

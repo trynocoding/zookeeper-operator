@@ -817,7 +817,20 @@ func completedOperation(op v1alpha1.OperationStatus, message string) v1alpha1.Op
 
 func settleOperation(op v1alpha1.OperationStatus) v1alpha1.OperationStatus {
 	switch op.Phase {
-	case v1alpha1.OperationPhaseNone, v1alpha1.OperationPhaseCompleted, v1alpha1.OperationPhaseFailed, "":
+	case v1alpha1.OperationPhaseNone, v1alpha1.OperationPhaseCompleted, "":
+		return op
+	case v1alpha1.OperationPhaseFailed:
+		// The reconciler only settles an operation from a stable path, so a
+		// failed operation reaching here means the underlying fault has been
+		// corrected. Close it so Degraded clears while retaining the cause.
+		now := metav1.Now()
+		op.Phase = v1alpha1.OperationPhaseCompleted
+		op.CompletedAt = &now
+		if op.Message == "" {
+			op.Message = "recovered from previous failure"
+		} else {
+			op.Message = "recovered from previous failure: " + op.Message
+		}
 		return op
 	default:
 		now := metav1.Now()
