@@ -88,6 +88,11 @@ func TestComputeStatusDegradedAfterQuorumLoss(t *testing.T) {
 	if meta.IsStatusConditionTrue(status.Conditions, ConditionAvailable) {
 		t.Fatalf("Available should be false")
 	}
+	zk.Status = status
+	status = r.computeStatus(zk, obs, nil, v1alpha1.OperationStatus{})
+	if !meta.IsStatusConditionTrue(status.Conditions, ConditionDegraded) {
+		t.Fatalf("Degraded should remain true until quorum is restored")
+	}
 }
 
 func TestComputeStatusConfigurationNotReady(t *testing.T) {

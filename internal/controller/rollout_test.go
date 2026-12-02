@@ -105,18 +105,26 @@ func TestChooseRolloutVictimWaitsForReady(t *testing.T) {
 	}
 }
 
-func TestChooseRolloutVictimAllowsSingleNode(t *testing.T) {
+func TestChooseRolloutVictimProtectsSingleNode(t *testing.T) {
 	r := &ClusterReconciler{}
 	obs := &observed{
 		config:  &ensemble.Config{Members: []ensemble.Member{{ID: 1, Host: "zk-0"}}},
 		members: []ensemble.MemberStatus{{ID: 1, PodName: "zk-0", Role: "leader", Reachable: true, Synced: true}},
 		pods:    []corev1.Pod{stalePod("zk-0", "old", "c", true)},
 	}
-	victim, err := r.chooseRolloutVictim(obs, desiredSts("new", "c"))
-	if err != nil {
-		t.Fatalf("single-node restart should be allowed: %v", err)
+	if victim, err := r.chooseRolloutVictim(obs, desiredSts("new", "c")); victim != nil || err == nil {
+		t.Fatalf("single-node rollout leaves no quorum: victim=%v error=%v", victim, err)
 	}
-	if victim == nil || victim.Name != "zk-0" {
-		t.Fatalf("victim = %v, want zk-0", victim)
+}
+
+func TestChooseRolloutVictimDoesNotCountNonVoters(t *testing.T) {
+	r := &ClusterReconciler{}
+	obs := rolloutObserved(map[string]string{"zk-0": "follower", "zk-1": "leader", "zk-2": "follower"})
+	obs.config.Members[2].ID = 9
+	obs.pods = []corev1.Pod{
+		stalePod("zk-0", "old", "c", true), stalePod("zk-1", "old", "c", true), stalePod("zk-2", "old", "c", true),
+	}
+	if victim, err := r.chooseRolloutVictim(obs, desiredSts("new", "c")); victim != nil || err == nil {
+		t.Fatalf("non-voter must not increase disruption headroom: victim=%v error=%v", victim, err)
 	}
 }

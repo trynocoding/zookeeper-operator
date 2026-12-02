@@ -99,6 +99,10 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
+		if key == "" || strings.ContainsAny(key, " \t\r\n\f=:#!\\") ||
+			strings.ContainsAny(cfg.Extra[key], "\r\n\\") {
+			return "", fmt.Errorf("config.extra key %q or its value contains unsupported properties syntax", key)
+		}
 		lower := strings.ToLower(key)
 		_, reserved := reservedConfigKeys[lower]
 		if reserved || strings.HasPrefix(lower, "server.") ||

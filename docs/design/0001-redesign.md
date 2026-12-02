@@ -1,6 +1,6 @@
 # ZooKeeper Operator 重设计
 
-> 状态：Draft / 待评审  
+> 状态：初始设计。涉及仲裁、生命周期、准入和资源归属的规则以[三节点安全契约](0003-quorum-safety.md)为准。
 > 版本：v0.1  
 > 日期：2026-12-01  
 > 目标读者：operator 维护者、平台工程师、SRE
@@ -22,23 +22,11 @@
 
 一句话：**把 pravega 的“动态成员”思想留下，把 Stackable 的“声明式流水线”思想留下，其余实现全部重写。**
 
-### 实现状态（2026-12-01）
+### 基线与后续验证
 
-**已落地并验证**
+初始实现提供了 CRD、动态重配置、OnDelete、SSA、discovery 和条件状态。三节点复核确认健康路径可运行，也复现了扩缩容、恢复、滚动、准入和归属校验的缺口。[基线实验](0002-implementation-notes.md#10-三节点复核)与[修复验收](0003-quorum-safety.md#5-三节点回归验收)记录各自的证据。
 
-- `ZookeeperCluster` CRD（`zookeeper.operator.io/v1alpha1`）、SSA、标准 `metav1.Condition`、`status.operation`；
-- 3 节点引导、在线 3→5 / 5→3、`stopped` / 恢复、`paused`、`Retain` 删除；
-- Go 原生 `IncrementalReconfig`（CAS、一次 ±1）；
-- follower 先 / leader 后的滚动升级；
-- discovery ConfigMap、PDB 按 quorum、superuser digest、AdminServer JSON 解析 + 4lw 回退；
-- 缩容后复用 PVC 重新加入时的动态配置重置。
-
-**尚未落地（路线图）**
-
-- TLS / ACL、`ZookeeperZnode` CRD、ServiceMonitor/PrometheusRule、Helm/OLM、PVC 在线扩容、多版本矩阵与迁移工具；
-- API 示例中的 `sidecars`、`tls`、`auth`、`extraVolumes` 属于后续版本字段，当前 CRD 尚未包含。
-
-实现细节与踩坑记录见 [`0002-implementation-notes.md`](0002-implementation-notes.md)。
+TLS、细粒度 ACL、`ZookeeperZnode`、ServiceMonitor、PrometheusRule、PVC 在线扩容和迁移工具仍属路线图。
 
 ---
 
@@ -130,7 +118,7 @@ ZooKeeper 的运维难点不在“起一个 StatefulSet”，而在下面几件�
 5. **事件驱动，时间为辅。** 子资源用 watch；只有“操作进行中”才用有上限的 `RequeueAfter`。
 6. **准入即失败（fail closed）。** 非法 spec 在 CRD CEL / validating webhook 被拒绝，不做静默纠正。
 7. **可观测性是 API 的一部分。** 成员角色、leader、同步状态、配置版本、操作进度都进 status；关键转换发 Event。
-8. **升级和成员变更是可恢复状态机。** operator 重启后从 `status.operation` 继续，不依赖内存。
+8. **升级和成员变更是可恢复状态机。** operator 重启后结合已持久化的加入和恢复记录重新观测，`status.operation` 展示对用户可见的进度。
 9. **标准工具链。** controller-runtime + kubebuilder 布局 + envtest + kustomize/helm，不造框架。
 10. **默认安全。** 非 root、只读根文件系统、最小 4lw、无 `skipACL`、PVC 默认保留、可选 NetworkPolicy。
 
@@ -434,23 +422,21 @@ type Client interface {
 
 真实实现：
 
-- 用 `github.com/go-zookeeper/zk` 的 `IncrementalReconfig`（已验证 v1.0.4 提供该 API）连接集群，读取 `/zookeeper/config`，用 `Stat.Version` 做 CAS。
-- 用 AdminServer HTTP（`/commands/srvr`、`/commands/mntr`、`/commands/voting_view`、`/commands/leader`）读取成员模式与 leader，不依赖 4lw。
+- 用 `github.com/go-zookeeper/zk` 的 `IncrementalReconfig`（已验证 v1.0.4 提供该 API）连接集群，读取 `/zookeeper/config`，用配置内容里的十六进制 `version` 做 CAS。
+- 管理端口使用 `/commands/zabstate` 和 `/commands/leader` 确认投票身份、广播阶段和 leader。关闭 AdminServer 时比较 4lw `srvr` 的角色和事务 epoch。
 - 连接候选地址按 Pod 顺序尝试；会话断开自动重连；reconfig 走 leader（ZK 自动转发）。
 
 ### 5.5 资源所有权（SSA）
 
-| 资源 | 字段管理器 | 说明 |
-|---|---|---|
-| StatefulSet | `zookeeper-operator` | 完全拥有 spec；用户不能直接改 |
-| Service（client/headless/admin/metrics） | `zookeeper-operator` | 用户只通过 `spec` 注入注解 |
-| ConfigMap（config/discovery） | `zookeeper-operator` | 内容由 build 生成 |
-| PDB | `zookeeper-operator` | 默认由 quorum 推导 |
-| Secret（superuser，可选） | `zookeeper-operator` | 只创建一次，不覆盖用户已有 Secret |
-| ServiceMonitor/PrometheusRule | `zookeeper-operator` | 检测 CRD 存在时才创建 |
-| PVC | StatefulSet volumeClaimTemplates | operator **不**直接 SSA PVC；不自动删除 |
+SSA 更新前校验实际控制者 UID。同名无主资源会产生冲突。首次使用 Create 固定归属，随后迁移该创建操作的字段到 SSA，使更换端口时可以删除旧列表项。
 
-孤儿清理：按 `app.kubernetes.io/managed-by=zookeeper-operator` + ownerRef UID 列出，删除不在期望集合中的资源；**PVC 永远不参与自动清理**。
+| 资源 | 所有权和更新规则 |
+|---|---|
+| StatefulSet、Service、PDB | Operator 更新其生成的字段。PDB 同时考虑当前投票表和成员过渡。 |
+| 静态配置 ConfigMap | 内容按版本哈希命名，创建后不可变，由 Pod 模板引用。 |
+| 动态种子与 discovery | Operator 更新引导种子和连接信息，关闭 discovery 时仅删除自身拥有的对象。 |
+| 管理 Secret | Operator 首次生成并监听后续事件。归属、内容变化或缺失触发人工恢复。 |
+| PVC | 由 StatefulSet 创建。新卷记录 CR UID，旧卷在无法归属时保留。 |
 
 ---
 
@@ -462,105 +448,34 @@ type Client interface {
 
 ```
 quorum(n) = floor(n/2) + 1
-minAvailable(n) = quorum(n)          # PDB
+quorumFloor(n) = quorum(n)           # PDB 投票保护下限
 maxSafeConcurrentRestarts(n) = aliveVoting - quorum(n)
 ```
 
 规则：
 
-1. 任何成员移除前：`aliveVoting - 1 >= quorum(desiredConfig)`。
-2. 任何 Pod 重启前：`aliveVoting - 1 >= quorum(currentConfig)`，且至少有一个 leader 或能在超时内选出 leader。
-3. **成员变更一次只做 ±1**。3→5 不是一次 `reconfig` 加两个，而是 3→4、4→5；避免 quorum 阈值瞬间从 2 跳到 3 而余量不足。
-4. 缩容时先 `reconfig remove`，再缩 STS；扩容时先 `reconfig add`，再扩 STS。
-5. 集群不健康（无 leader、ready < quorum、配置版本不一致）时，**拒绝**开始升级/缩容；扩容可以排队等待。
-6. PDB 默认 `minAvailable = quorum(N)`，而不是固定 1。N=5 时允许同时驱逐 2 个，仍然保持 3 个投票成员。
+各项变更使用 ZooKeeper 已提交的 participant 集合。Old quorum、新配置所需 quorum、Pod 探针，以及 PDB 能约束的驱逐操作都要分别观测。过渡态不能只按 `spec.replicas` 放宽 PDB。
 
 ### 6.2 动态成员变更
 
-**启动配置**
+ZooKeeper 会写版本化动态配置并更新 `dynamicConfigFile` 指针。静态文件及其指针放在 PVC 的可写目录，ConfigMap 提供引导文件。
 
-- `zoo.cfg` 由 operator 生成，包含：
-  ```
-  dataDir=/data
-  dataLogDir=/datalog            # 若配置了独立事务日志卷
-  clientPort=2181
-  dynamicConfigFile=/data/zoo.cfg.dynamic
-  reconfigEnabled=true
-  standaloneEnabled=false
-  admin.enableServer=true
-  admin.serverPort=8080
-  metricsProvider.className=org.apache.zookeeper.metrics.prometheus.PrometheusMetricsProvider
-  metricsProvider.httpPort=7000
-  4lw.commands.whitelist=ruok,srvr,mntr
-  ```
-- 每个 Pod 的 initContainer：
-  1. 由 ordinal 计算 `myid = ordinal + 1`；
-  2. 若 `/data/zoo.cfg.dynamic` 不存在，写入 seed（当前期望成员列表）；
-  3. 若已存在，**不覆盖**（动态配置归 ZooKeeper 自己维护，PVC 持久化）。
-- `zoo.cfg` 由 ConfigMap 提供；initContainer 复制到 **PVC 上的可写目录 `/data/conf`**。ZooKeeper 会在静态配置同目录写版本化动态配置并改写 `dynamicConfigFile=` 指针，因此这个目录必须在持久卷上；ConfigMap 只作为 seed。
-
-**扩容（N → N+1）**
-
-```mermaid
-sequenceDiagram
-  participant O as Operator
-  participant Z as ZooKeeper (leader)
-  participant K as Kubernetes
-  O->>Z: GET /zookeeper/config (version=v)
-  O->>Z: IncrementalReconfig(joining=[server.N+1=...], version=v)
-  Z-->>O: new version v+1
-  O->>K: STS replicas = N+1
-  K-->>O: Pod N+1 created (initContainer seeds config)
-  O->>Z: poll /zookeeper/config + srvr
-  Z-->>O: member N+1 mode=follower, synced
-  O->>K: status.operation = Completed
-```
-
-**缩容（N → N-1）**
-
-```mermaid
-sequenceDiagram
-  participant O as Operator
-  participant Z as ZooKeeper (leader)
-  participant K as Kubernetes
-  O->>Z: GET /zookeeper/config (version=v)
-  O->>Z: IncrementalReconfig(leaving=[server.N], version=v)
-  Z-->>O: new version v+1
-  O->>K: STS replicas = N-1 (removes highest ordinal)
-  O->>Z: poll config (server.N gone)
-  O->>K: status.operation = Completed
-```
-
-**失败处理**
-
-- `ErrConflict`（配置版本已变）：重新读取版本，重新计划，最多重试 N 次；超过则 `Degraded/ReconfigFailed`。
-- 新成员长时间未同步（> `syncTimeout`，默认 10m）：停止操作，`Degraded/MemberSyncTimeout`，不继续下一步；不会自动回滚（回滚同样有风险）。
-- operator 重启：`status.operation` 记录 `type/phase/target`，重新观察后从当前 phase 继续；幂等。
-- 网络分区：reconfig 请求可能超时但已提交；重新读取 `/zookeeper/config` 判断实际结果，避免重复添加。
-
-**为什么不用“静态配置 + 滚动重启”？** 混合成员配置下，不同节点对 quorum 的认知不同，选举可能分裂；ZooKeeper 官方从 3.5 起提供动态重配置正是为了解决这个问题。Rust 版没有做这件事，是它的能力缺口，不是我们应该模仿的简化。
+扩容先启动加入者并等待同步，然后按旧版本提交加入。缩容先提交移除并确认后续 quorum 写入，再缩 StatefulSet。成员变更与滚动串行。停止恢复按停止前持久记录的投票集合启动。具体状态与阻塞分支见[增减成员和停止恢复](0003-quorum-safety.md#2-增减成员和停止恢复)。
 
 ### 6.3 升级
 
-- StatefulSet 使用 `podManagementPolicy: Parallel`、`updateStrategy: OnDelete`；**operator 自己决定删哪个 Pod**，避免 STS 控制器一次性滚动。Parallel 是必要的：3 节点首次创建时，如果第一个 Pod 就因为凑不齐 quorum 而无法 Ready，`OrderedReady` 会永久阻塞后面的 Pod。
-- 升级计划：
-  1. 前置检查：所有成员 Ready、有 leader、`/zookeeper/config` 版本一致、没有进行中的成员变更。
-  2. 计算待更新 Pod（image hash / config hash 与期望不一致）。
-  3. 按角色排序：**所有 follower 先，leader 最后**；同一时刻只删一个。
-  4. 删 Pod 后等待：新 Pod Ready + `srvr` 显示 `Mode: follower|leader` + 配置版本同步；再次检查 quorum。
-  5. 更新 `status.operation.progress`（`2/3`），完成后写 `currentVersion`。
-- `upgrade.strategy: Manual`：计划生成后停在 `WaitingForApproval`；用户给 CR 加注解 `zookeeper.operator.io/approve-upgrade: <plan-hash>` 才执行。
-- **不自动回滚**：ZooKeeper 跨版本降级不受支持；失败时保持 `Degraded`，由人决定。operator 只保证“不再继续下一步”。
-- 配置变更（ConfigMap hash 变化）复用同一套滚动逻辑，不区分“升级”和“改配置”。
+StatefulSet 使用 `Parallel` 和 `OnDelete`。前者让多个 Pod 同时启动并形成初始多数派。后者将主动驱逐交给 Operator，Pod 重建依然由 StatefulSet 控制器执行。
+
+手动升级先审批，再发布引用不可变静态配置的新模板。控制器按已提交投票集合及 ZooKeeper 同步状态挑选 Pod，逐个通过 Eviction API 重建。替代 Pod 恢复投票能力后才继续。无多数派余量时，控制器保持等待。[审批与驱逐安全边界](0003-quorum-safety.md#3-滚动审批与驱逐)
 
 ### 6.4 配置、数据与生命周期
 
-- **myid**：`ordinal + 1`，由 initContainer 写入 PVC；不依赖 hostname 解析。
+- **myid**：init 容器从 Pod hostname 的末尾读取 StatefulSet ordinal，将 `ordinal + 1` 写入数据卷。
 - **数据目录**：`dataDir=/data`；可选 `dataLogDir=/datalog` 独立卷。事务日志与快照分离是性能最佳实践。
-- **PVC 保留**：默认 `reclaimPolicy: Retain`；删除 CR 时 operator 只删 STS/Service/ConfigMap/PDB，PVC 保留。`Delete` 必须显式设置，且删除时先缩到 0、确认 Pod 消失，再删 PVC。
+- **PVC 保留**：默认 `reclaimPolicy: Retain`。指定 `Delete` 时，先前台删除受控 StatefulSet，等其 Pod 退出后，只删除归属确认的卷。
 - **缩容**：默认保留被移除成员的 PVC（便于回滚/排障）；提供 `kubectl delete pvc` 人工清理，或在 `reclaimPolicy: Delete` 下由 operator 清理（M5）。
-- **停止**：`operation.stopped: true` 把 STS 缩到 0，保留 PVC 和 discovery；恢复时按正常启动流程拉起。
-- **删除**：finalizer 顺序：停止成员变更 → 保留/清理 PVC（按策略）→ 删除 discovery → 移除 finalizer。**删除过程中绝不调用 reconfig remove**（集群正在消失，移除成员没有意义且可能阻塞）。
+- **停止**：`operation.stopped: true` 先保存已提交的成员范围与版本，再把 StatefulSet 缩到零。恢复先按该记录重建 quorum。
+- **删除**：进入 finalizer 后停止成员操作。清理顺序为受控 StatefulSet 及其 Pod、归属确认的 PVC、受控 discovery，最后移除 finalizer。
 
 ### 6.5 状态与条件
 
@@ -629,7 +544,7 @@ spec:
 - 4lw：只白名单 `ruok,srvr,mntr`；生产建议只走 AdminServer + NetworkPolicy。
 - **不设置 `skipACL=yes`**；superuser digest 从 Secret 注入，operator 用它对 `/zookeeper/config` 做 reconfig。
 - TLS：client（2181/secure 2282）与 quorum（2888/3888）可选；支持用户提供的 PKCS12 Secret。cert-manager 集成在 M4 评估（PKCS12 生成或 initContainer 转换）。
-- RBAC：operator 只需要对 `zookeeperclusters`、`zookeeperznodes`、STS、Service、ConfigMap、PDB、Pod、Event、Secret（只读）、ServiceMonitor 的权限；不绑 cluster-admin。
+- RBAC 使用工作负载命名空间的 RoleBinding 以及 Operator 命名空间的选主 Role。Secret 只授予读取、监听和首次创建所需的权限。
 - NetworkPolicy（可选）：客户端 2181、quorum 2888/3888、admin/metrics 仅监控/operator。
 
 ---
@@ -789,15 +704,9 @@ zookeeper-operator/
 
 ---
 
-## 附录 A：为什么“一次只变一个成员”
+## 附录 A：逐个变更成员的意义
 
-设 N=3，quorum=2：
-
-- 一次加两个（3→5，quorum 变 3）：reconfig 提交后，配置要求 3 个投票成员。此时只有 3 个旧成员存活，**余量为 0**；任何一个旧成员抖动都会丢 quorum。
-- 一次加一个（3→4，quorum 仍为 3）：余量仍为 0？等等：4 的 quorum 是 3，3 个旧成员存活，余量 0；但新成员启动并同步后，存活 4，余量 1。再加一个（4→5，quorum 3），存活 4/5，余量 1。
-- 结论：3→4 的第一步同样没有余量，但它是**不可避免的最小步**；一次加两个会让“不可用窗口”更长，且新成员尚未同步就被计入 quorum。缩容同理：5→4（quorum 3，存活 5，余量 2），4→3（quorum 2，存活 4，余量 2），再缩 STS。
-
-> 实现上，planner 在每次 reconfig 前都重新计算 `aliveVoting - quorum(desiredConfig)`，只有 `>= 0` 才允许；并且要求所有现有成员 Ready，避免“配置变更 + 成员故障”叠加。
+`3→4` 时多数派从两票增加到三票。如果第四个成员尚未同步，三个旧成员必须全部在线。逐个提交限制了单次成员变化的范围，等待加入者同步才让下一步具备可验证的余量。查询已提交配置和确认后续 quorum 写入，分别用于判断成员身份和缩容交接完成。
 
 ## 附录 B：ZooKeeper 版本与配置兼容性
 

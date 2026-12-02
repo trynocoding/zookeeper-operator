@@ -46,6 +46,9 @@ const (
 
 	// DynamicConfigSeedKey is the ConfigMap key holding the initial dynamic membership.
 	DynamicConfigSeedKey = "zoo.cfg.dynamic.seed"
+	JoinSeedKey          = "zoo.cfg.dynamic.join"
+	JoinIDKey            = "join-id"
+	JoinVersionKey       = "join-version"
 )
 
 // Name returns the StatefulSet name (and the cluster's base name).
@@ -65,6 +68,12 @@ func MetricsServiceName(c *v1alpha1.ZookeeperCluster) string { return c.Name + "
 
 // ConfigMapName returns the config ConfigMap name.
 func ConfigMapName(c *v1alpha1.ZookeeperCluster) string { return c.Name + "-config" }
+
+func StaticConfigMapName(c *v1alpha1.ZookeeperCluster, hash string) string {
+	return c.Name + "-config-" + hash
+}
+
+const StaticConfigVolumeName = "static-config"
 
 // DiscoveryConfigMapName returns the discovery ConfigMap name.
 func DiscoveryConfigMapName(c *v1alpha1.ZookeeperCluster) string { return c.Name + "-discovery" }

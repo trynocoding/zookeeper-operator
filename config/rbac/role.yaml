@@ -8,7 +8,6 @@ rules:
   - ""
   resources:
   - configmaps
-  - secrets
   - services
   verbs:
   - create
@@ -29,9 +28,31 @@ rules:
   - ""
   resources:
   - persistentvolumeclaims
-  - pods
   verbs:
   - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ""
+  resources:
+  - pods/eviction
+  verbs:
+  - create
+- apiGroups:
+  - ""
+  resources:
+  - secrets
+  verbs:
+  - create
   - get
   - list
   - watch
@@ -39,18 +60,6 @@ rules:
   - apps
   resources:
   - statefulsets
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
-- apiGroups:
-  - coordination.k8s.io
-  resources:
-  - leases
   verbs:
   - create
   - delete
@@ -76,8 +85,6 @@ rules:
   resources:
   - zookeeperclusters
   verbs:
-  - create
-  - delete
   - get
   - list
   - patch

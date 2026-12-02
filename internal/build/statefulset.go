@@ -41,6 +41,12 @@ func BuildStatefulSet(c *v1alpha1.ZookeeperCluster, replicas int32, configHash, 
 				},
 			},
 		},
+		corev1.Volume{
+			Name: StaticConfigVolumeName,
+			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: StaticConfigMapName(c, configHash)},
+			}},
+		},
 		corev1.Volume{Name: LogsVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 		corev1.Volume{Name: TmpVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
 	)
@@ -78,24 +84,37 @@ elif ! grep -q "^server\.${MYID}=" "$ACTIVE_DYN"; then
   RESET=1
 fi
 
+SEED=/config/zoo.cfg.dynamic.seed
+if [ -f /config/join-id ] && [ "$(cat /config/join-id)" = "$MYID" ]; then
+  base="$(cat /config/join-version)"
+  local_version="${ACTIVE_DYN##*.}"
+  case "$local_version" in
+    ''|*[!0123456789abcdefABCDEF]*) local_version=0 ;;
+  esac
+  if [ "$((0x$local_version))" -le "$((0x$base))" ]; then
+    SEED=/config/zoo.cfg.dynamic.join
+    RESET=1
+  fi
+fi
 if [ "$RESET" = "1" ]; then
-  cp /config/zoo.cfg /data/conf/zoo.cfg
-  cp /config/zoo.cfg.dynamic.seed /data/zoo.cfg.dynamic
+  cp /static-config/zoo.cfg /data/conf/zoo.cfg
+  cp "$SEED" /data/zoo.cfg.dynamic
   rm -f /data/conf/zoo.cfg.dynamic.*
 elif [ ! -f /data/conf/zoo.cfg ]; then
-  cp /config/zoo.cfg /data/conf/zoo.cfg
+  cp /static-config/zoo.cfg /data/conf/zoo.cfg
 else
   dyn_line="$(grep '^dynamicConfigFile=' /data/conf/zoo.cfg || true)"
-  grep -v '^dynamicConfigFile=' /config/zoo.cfg > /data/conf/zoo.cfg.new
+  grep -v '^dynamicConfigFile=' /static-config/zoo.cfg > /data/conf/zoo.cfg.new
   if [ -n "$dyn_line" ]; then
     printf '%s\n' "$dyn_line" >> /data/conf/zoo.cfg.new
   fi
   mv /data/conf/zoo.cfg.new /data/conf/zoo.cfg
 fi
-cp /config/logback.xml /data/conf/logback.xml`},
+cp /static-config/logback.xml /data/conf/logback.xml`},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: DataVolumeName, MountPath: "/data"},
 			{Name: ConfigVolumeName, MountPath: "/config", ReadOnly: true},
+			{Name: StaticConfigVolumeName, MountPath: "/static-config", ReadOnly: true},
 		},
 		SecurityContext: containerSecurityContext(),
 	}
@@ -140,6 +159,7 @@ cp /config/logback.xml /data/conf/logback.xml`},
 
 	podSpec := corev1.PodSpec{
 		TerminationGracePeriodSeconds: &grace,
+		AutomountServiceAccountToken:  ptr(false),
 		SecurityContext: &corev1.PodSecurityContext{
 			RunAsNonRoot:        ptr(true),
 			RunAsUser:           ptr[int64](1000),
@@ -212,10 +232,14 @@ func storageVolumes(c *v1alpha1.ZookeeperCluster) ([]corev1.Volume, []corev1.Per
 		if volumeMode == "" {
 			volumeMode = corev1.PersistentVolumeFilesystem
 		}
+		labels := VolumeClaimLabels(c)
+		if c.UID != "" {
+			labels[ClusterUIDLabel] = string(c.UID)
+		}
 		pvcs = append(pvcs, corev1.PersistentVolumeClaim{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:   name,
-				Labels: VolumeClaimLabels(c),
+				Labels: labels,
 			},
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes:      accessModes,

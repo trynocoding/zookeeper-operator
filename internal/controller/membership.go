@@ -1,0 +1,126 @@
+package controller
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
+	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
+)
+
+func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) plannedAction {
+	current := statefulReplicas(obs.sts)
+	spec := zk.Spec.Replicas
+	wait := func(message string) plannedAction {
+		return plannedAction{kind: actionWait, stsReplicas: current, message: message}
+	}
+	resize := func(replicas int32) plannedAction {
+		return plannedAction{kind: actionResize, stsReplicas: replicas}
+	}
+
+	switch {
+	case obs.sts == nil && zk.Spec.Operation.Stopped:
+		return plannedAction{kind: actionNone}
+	case obs.sts == nil:
+		return plannedAction{kind: actionBootstrap, stsReplicas: spec}
+	case current == 0 && zk.Spec.Operation.Stopped:
+		return plannedAction{kind: actionNone}
+	case current == 0 && zk.Status.RecoveryReplicas != 0:
+		return resize(zk.Status.RecoveryReplicas)
+	case current == 0:
+		return wait("stopped cluster has no recorded recovery membership")
+	case obs.config == nil:
+		return wait("waiting for a trustworthy ensemble configuration")
+	}
+
+	count := int32(len(obs.config.Members))
+	if !r.expectedMembership(zk, obs) {
+		return wait("committed ZooKeeper membership does not match StatefulSet identities")
+	}
+	version := strconv.FormatInt(obs.config.Version, 16)
+	allServing := readyVoting(obs) == int(count) && leaderPod(obs) != ""
+
+	if zk.Status.RecoveryReplicas != 0 && !zk.Spec.Operation.Stopped {
+		if count != zk.Status.RecoveryReplicas || version != zk.Status.RecoveryVersion || !allServing {
+			return wait("waiting for the recorded recovery membership to form")
+		}
+		return plannedAction{kind: actionClearRecovery, stsReplicas: current}
+	}
+
+	if id := zk.Status.PendingJoin; id != 0 {
+		switch {
+		case id == count && current == count && allServing:
+			return plannedAction{kind: actionClearJoin, stsReplicas: current}
+		case id == count+1 && current == count && allServing:
+			return resize(id)
+		case id == count+1 && current == id && allServing:
+			for i := range obs.pods {
+				pod := &obs.pods[i]
+				if podID(pod.Name) == id && synchronizedWith(obs, pod, leaderPod(obs)) {
+					return plannedAction{kind: actionAddMember, member: member(id, zk, r.ClusterDomain), stsReplicas: current}
+				}
+			}
+		}
+		return wait(fmt.Sprintf("waiting for joining member %d to synchronize", id))
+	}
+
+	switch {
+	case count == current+1 && allServingExceptNext(obs, count):
+		// Recover a reconfiguration-first scale-up interrupted on an older operator.
+		return resize(count)
+	case count == current-1 && allServing:
+		return plannedAction{kind: actionShrink, stsReplicas: count}
+	case count != current:
+		return wait("waiting for the current membership transition to complete")
+	case hasExcessPods(obs, current):
+		return wait("waiting for the removed Pod to exit")
+	case zk.Spec.Operation.Stopped && zk.Status.RecoveryReplicas == current && zk.Status.RecoveryVersion == version:
+		return resize(0)
+	case !allServing:
+		return wait("waiting for all committed voters to synchronize")
+	case zk.Spec.Operation.Stopped:
+		return plannedAction{kind: actionSaveRecovery, stsReplicas: current}
+	case current < spec:
+		return plannedAction{kind: actionSaveJoin, stsReplicas: current}
+	case current > spec:
+		return plannedAction{kind: actionRemoveMember, removeID: current, stsReplicas: current}
+	default:
+		return plannedAction{kind: actionNone, stsReplicas: current}
+	}
+}
+
+func (r *ClusterReconciler) expectedMembership(zk *v1alpha1.ZookeeperCluster, obs *observed) bool {
+	for i, actual := range obs.config.Members {
+		want := member(int32(i)+1, zk, r.ClusterDomain)
+		if actual.ID != want.ID || !strings.EqualFold(strings.TrimSuffix(actual.Host, "."), want.Host) ||
+			actual.Role != "participant" || actual.QuorumPort != want.QuorumPort || actual.ElectionPort != want.ElectionPort ||
+			actual.ClientPort != want.ClientPort {
+			return false
+		}
+	}
+	return true
+}
+
+func hasExcessPods(obs *observed, replicas int32) bool {
+	for i := range obs.pods {
+		if podID(obs.pods[i].Name) > replicas {
+			return true
+		}
+	}
+	return false
+}
+
+func allServingExceptNext(obs *observed, count int32) bool {
+	return leaderPod(obs) != "" && readyVoting(obs) == int(count-1)
+}
+
+func (r *ClusterReconciler) joinSeed(zk *v1alpha1.ZookeeperCluster, obs *observed) string {
+	id := zk.Status.PendingJoin
+	if id == 0 || obs.config == nil || votingMember(obs.config, id) {
+		return ""
+	}
+	members := build.SeedFromConfig(obs.config)
+	members = append(members, member(id, zk, r.ClusterDomain))
+	return build.RenderDynamicSeed(members)
+}

@@ -21,6 +21,7 @@ import (
 type Resources struct {
 	StatefulSet         *appsv1.StatefulSet
 	ConfigMap           *corev1.ConfigMap
+	StaticConfig        *corev1.ConfigMap
 	Discovery           *corev1.ConfigMap
 	HeadlessService     *corev1.Service
 	ClientService       *corev1.Service
@@ -38,6 +39,7 @@ type BuildInput struct {
 	ClusterDomain   string
 	SuperUserDigest string
 	Replicas        int32
+	DisruptionFloor int32
 }
 
 // Build renders every Kubernetes resource owned by the cluster. It is pure: no client,
@@ -66,12 +68,17 @@ func Build(in BuildInput) (*Resources, error) {
 	}
 
 	res := &Resources{
-		ConfigMap:           cm,
+		ConfigMap: cm,
+		StaticConfig: &corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: StaticConfigMapName(c, configHash), Namespace: c.Namespace, Labels: CommonLabels(c)},
+			Immutable:  ptr(true),
+			Data:       map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback},
+		},
 		HeadlessService:     headlessService(c),
 		ClientService:       clientService(c),
 		AdminService:        adminService(c),
 		MetricsService:      metricsService(c),
-		PodDisruptionBudget: podDisruptionBudget(c),
+		PodDisruptionBudget: podDisruptionBudget(c, in.DisruptionFloor),
 		StatefulSet:         BuildStatefulSet(c, in.Replicas, configHash, in.SuperUserDigest),
 		ConfigHash:          configHash,
 	}
@@ -166,12 +173,13 @@ func metricsService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 	}
 }
 
-func podDisruptionBudget(c *v1alpha1.ZookeeperCluster) *policyv1.PodDisruptionBudget {
-	minAvailable := int32(0)
-	if c.Spec.DisruptionBudget.MinAvailable != nil {
-		minAvailable = *c.Spec.DisruptionBudget.MinAvailable
-	} else {
+func podDisruptionBudget(c *v1alpha1.ZookeeperCluster, floor int32) *policyv1.PodDisruptionBudget {
+	minAvailable := floor
+	if minAvailable == 0 {
 		minAvailable = v1alpha1.Quorum(c.Spec.Replicas)
+	}
+	if c.Spec.DisruptionBudget.MinAvailable != nil {
+		minAvailable = max(minAvailable, *c.Spec.DisruptionBudget.MinAvailable)
 	}
 	value := intstr.FromInt32(minAvailable)
 	return &policyv1.PodDisruptionBudget{
@@ -183,7 +191,7 @@ func podDisruptionBudget(c *v1alpha1.ZookeeperCluster) *policyv1.PodDisruptionBu
 		Spec: policyv1.PodDisruptionBudgetSpec{
 			MinAvailable:               &value,
 			Selector:                   &metav1.LabelSelector{MatchLabels: SelectorLabels(c)},
-			UnhealthyPodEvictionPolicy: ptr(policyv1.AlwaysAllow),
+			UnhealthyPodEvictionPolicy: ptr(policyv1.IfHealthyBudget),
 		},
 	}
 }

@@ -67,6 +67,7 @@ func main() {
 
 	reconciler := &controller.ClusterReconciler{
 		Client:        mgr.GetClient(),
+		APIReader:     mgr.GetAPIReader(),
 		Scheme:        mgr.GetScheme(),
 		Recorder:      mgr.GetEventRecorderFor("zookeeper-operator"),
 		ClusterDomain: clusterDomain,

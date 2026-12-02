@@ -25,31 +25,13 @@ func (r *ClusterReconciler) finalize(ctx context.Context, zk *v1alpha1.Zookeeper
 	}
 
 	var sts appsv1.StatefulSet
-	err := r.Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts)
-	switch {
-	case err == nil:
+	err := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return ctrl.Result{}, err
+	}
+	if err == nil && ownedObject(&sts, zk) {
 		if sts.DeletionTimestamp.IsZero() {
-			if err := r.Delete(ctx, &sts, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
-				return ctrl.Result{}, err
-			}
-		}
-		return ctrl.Result{RequeueAfter: requeueFast}, nil
-	case !apierrors.IsNotFound(err):
-		return ctrl.Result{}, err
-	}
-
-	var pods corev1.PodList
-	if err := r.List(ctx, &pods, client.InNamespace(zk.Namespace), client.MatchingLabelsSelector{
-		Selector: labels.SelectorFromSet(build.SelectorLabels(zk)),
-	}); err != nil {
-		return ctrl.Result{}, err
-	}
-	if len(pods.Items) > 0 {
-		for i := range pods.Items {
-			if pods.Items[i].DeletionTimestamp != nil {
-				continue
-			}
-			if err := r.Delete(ctx, &pods.Items[i], client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.Delete(ctx, &sts, deleteUID(&sts), client.PropagationPolicy(metav1.DeletePropagationForeground)); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, err
 			}
 		}
@@ -62,21 +44,29 @@ func (r *ClusterReconciler) finalize(ctx context.Context, zk *v1alpha1.Zookeeper
 	}); err != nil {
 		return ctrl.Result{}, err
 	}
-	retained := 0
+	retained, unverified := 0, 0
 	for i := range pvcs.Items {
 		pvc := &pvcs.Items[i]
+		if !pvcBelongsTo(zk, pvc) {
+			unverified++
+			continue
+		}
 		if !shouldDeletePVC(zk, pvc.Name) {
 			retained++
 			continue
 		}
 		if pvc.DeletionTimestamp == nil {
-			if err := r.Delete(ctx, pvc); err != nil && !apierrors.IsNotFound(err) {
+			if err := r.Delete(ctx, pvc, deleteUID(pvc)); err != nil && !apierrors.IsNotFound(err) {
 				return ctrl.Result{}, err
 			}
 		}
 		return ctrl.Result{RequeueAfter: requeueFast}, nil
 	}
-	if len(pvcs.Items) > 0 && retained == len(pvcs.Items) {
+	if unverified > 0 {
+		r.Recorder.Eventf(zk, corev1.EventTypeWarning, "UnverifiedPVCsRetained",
+			"retained %d PVCs without a verified cluster UID", unverified)
+	}
+	if retained > 0 {
 		r.Recorder.Eventf(zk, corev1.EventTypeNormal, "PVCsRetained",
 			"retained %d PVCs according to storage reclaimPolicy", retained)
 	}
@@ -84,7 +74,7 @@ func (r *ClusterReconciler) finalize(ctx context.Context, zk *v1alpha1.Zookeeper
 	var cm corev1.ConfigMap
 	err = r.Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.DiscoveryConfigMapName(zk)}, &cm)
 	if err == nil && metav1.IsControlledBy(&cm, zk) {
-		if err := r.Delete(ctx, &cm); err != nil && !apierrors.IsNotFound(err) {
+		if err := r.Delete(ctx, &cm, deleteUID(&cm)); err != nil && !apierrors.IsNotFound(err) {
 			return ctrl.Result{}, err
 		}
 	} else if err != nil && !apierrors.IsNotFound(err) {

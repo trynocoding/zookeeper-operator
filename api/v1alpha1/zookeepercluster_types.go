@@ -105,6 +105,9 @@ type MetricsSpec struct {
 // clientPort, server.*, dynamicConfigFile, standaloneEnabled, reconfigEnabled,
 // admin.enableServer, admin.serverPort, metricsProvider.*, 4lw.commands.whitelist)
 // are managed by the operator and rejected in Extra.
+// +kubebuilder:validation:XValidation:rule="!(has(self.adminServer) && has(self.adminServer.enabled) && self.adminServer.enabled && has(self.adminServer.port)) || !(self.adminServer.port in [2181, 2888, 3888])",message="enabled AdminServer port conflicts with a ZooKeeper port"
+// +kubebuilder:validation:XValidation:rule="!(has(self.metrics) && has(self.metrics.enabled) && self.metrics.enabled && has(self.metrics.port)) || !(self.metrics.port in [2181, 2888, 3888])",message="enabled metrics port conflicts with a ZooKeeper port"
+// +kubebuilder:validation:XValidation:rule="!(has(self.adminServer) && has(self.adminServer.enabled) && self.adminServer.enabled && has(self.adminServer.port)) || !(has(self.metrics) && has(self.metrics.enabled) && self.metrics.enabled && has(self.metrics.port)) || self.adminServer.port != self.metrics.port",message="AdminServer and metrics must use different ports"
 type ConfigSpec struct {
 	// TickTime is the basic time unit in milliseconds.
 	// +kubebuilder:validation:Minimum=1
@@ -158,11 +161,15 @@ type ConfigSpec struct {
 	// +kubebuilder:default={"ruok","srvr","mntr"}
 	FourLetterWordWhitelist []string `json:"fourLetterWordWhitelist,omitempty"`
 
-	// Extra contains additional zoo.cfg keys. Reserved keys are rejected at admission.
+	// Extra contains additional zoo.cfg keys. The operator validates ZooKeeper properties syntax.
+	// +kubebuilder:validation:MaxProperties=128
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !(k.lowerAscii() in ['datadir','datalogdir','clientport','dynamicconfigfile','standaloneenabled','reconfigenabled','admin.enableserver','admin.serverport','metricsprovider.classname','metricsprovider.httpport','metricsprovider.exportjvminfo','4lw.commands.whitelist','ticktime','initlimit','synclimit','maxclientcnxns','globaloutstandinglimit','snapcount','preallocsize','autopurge.snapretaincount','autopurge.purgeinterval','quorumlistenonallips','servercnxnfactory','secureclientport','portunification']) && !k.lowerAscii().startsWith('server.') && !k.lowerAscii().startsWith('group.') && !k.lowerAscii().startsWith('weight.'))",message="config.extra contains an operator-owned ZooKeeper key"
 	Extra map[string]string `json:"extra,omitempty"`
 }
 
 // StorageVolumeSpec describes one ZooKeeper data volume.
+// +kubebuilder:validation:XValidation:rule="has(self.size) == has(oldSelf.size) && (!has(self.size) || self.size == oldSelf.size) && has(self.accessModes) == has(oldSelf.accessModes) && (!has(self.accessModes) || self.accessModes == oldSelf.accessModes) && has(self.volumeMode) == has(oldSelf.volumeMode) && (!has(self.volumeMode) || self.volumeMode == oldSelf.volumeMode) && has(self.ephemeral) == has(oldSelf.ephemeral) && (!has(self.ephemeral) || self.ephemeral == oldSelf.ephemeral)",message="volume size, access modes, volume mode and storage type are immutable"
+// +kubebuilder:validation:XValidation:rule="has(self.storageClassName) == has(oldSelf.storageClassName) && (!has(self.storageClassName) || self.storageClassName == oldSelf.storageClassName)",message="storageClassName is immutable"
 type StorageVolumeSpec struct {
 	// Size is the requested volume size. Ignored when Ephemeral is true except as the
 	// emptyDir size limit.
@@ -177,7 +184,7 @@ type StorageVolumeSpec struct {
 	AccessModes []corev1.PersistentVolumeAccessMode `json:"accessModes,omitempty"`
 
 	// VolumeMode is the PVC volume mode.
-	// +kubebuilder:validation:Enum=Filesystem;Block
+	// +kubebuilder:validation:Enum=Filesystem
 	// +kubebuilder:default=Filesystem
 	VolumeMode corev1.PersistentVolumeMode `json:"volumeMode,omitempty"`
 
@@ -192,6 +199,7 @@ type StorageVolumeSpec struct {
 }
 
 // StorageSpec describes the data and optional transaction log volumes.
+// +kubebuilder:validation:XValidation:rule="has(self.transactionLog) == has(oldSelf.transactionLog)",message="transaction log volume layout is immutable"
 type StorageSpec struct {
 	// Data is the volume for snapshots and, unless TransactionLog is set, transaction logs.
 	// +kubebuilder:default={}
@@ -258,6 +266,7 @@ type LoggingSpec struct {
 }
 
 // MetricsObservabilitySpec controls metrics integrations.
+// +kubebuilder:validation:XValidation:rule="(!has(self.serviceMonitor) || !self.serviceMonitor) && (!has(self.prometheusRule) || !self.prometheusRule)",message="ServiceMonitor and PrometheusRule are not implemented"
 type MetricsObservabilitySpec struct {
 	// ServiceMonitor creates a Prometheus Operator ServiceMonitor when the CRD is installed.
 	// Reserved for the observability milestone; currently defaults to false.
@@ -298,6 +307,7 @@ type UpgradeSpec struct {
 }
 
 // OperationSpec controls reconciliation and runtime state.
+// +kubebuilder:validation:XValidation:rule="!has(self.paused) || !has(self.stopped) || !self.paused || !self.stopped",message="paused and stopped cannot both be enabled"
 type OperationSpec struct {
 	// Paused stops reconciliation of child resources. Status is still updated.
 	// +kubebuilder:default=false
@@ -338,9 +348,13 @@ type ServiceSpec struct {
 }
 
 // ZookeeperClusterSpec defines the desired state of ZookeeperCluster.
+// +kubebuilder:validation:XValidation:rule="!has(self.disruptionBudget) || !has(self.disruptionBudget.minAvailable) || self.disruptionBudget.minAvailable >= self.replicas / 2 + 1",message="disruptionBudget.minAvailable must protect a ZooKeeper quorum"
+// +kubebuilder:validation:XValidation:rule="!self.operation.stopped || (!self.storage.data.ephemeral && (!has(self.storage.transactionLog) || !self.storage.transactionLog.ephemeral))",message="stopping requires persistent data and transaction logs"
+// +kubebuilder:validation:XValidation:rule="self.services.admin.type == 'ClusterIP'",message="AdminServer must use a ClusterIP service"
 type ZookeeperClusterSpec struct {
 	// Replicas is the number of ZooKeeper servers. An odd number is strongly recommended.
 	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=255
 	// +kubebuilder:default=3
 	Replicas int32 `json:"replicas,omitempty"`
 
@@ -501,6 +515,13 @@ type OperationStatus struct {
 
 // ZookeeperClusterStatus defines the observed state of ZookeeperCluster.
 type ZookeeperClusterStatus struct {
+	// PendingJoin is the only ordinal-derived member ID allowed to start with a join seed.
+	PendingJoin int32 `json:"pendingJoin,omitempty"`
+
+	// RecoveryReplicas and RecoveryVersion identify the committed membership at shutdown.
+	RecoveryReplicas int32  `json:"recoveryReplicas,omitempty"`
+	RecoveryVersion  string `json:"recoveryVersion,omitempty"`
+
 	// ObservedGeneration is the last generation processed by the controller.
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 

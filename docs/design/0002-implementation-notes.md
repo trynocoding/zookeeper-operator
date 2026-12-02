@@ -1,8 +1,8 @@
 # 实现说明：从设计到可运行
 
-> 状态：Implemented (MVP)  
-> 对应版本：v0.1  
-> 日期：2026-12-01
+> 基线实现：`4d137126eeb2b32cea1213ac1537a9786b51e2e3`
+> 三节点复核：2026-12-02
+> 修复目标见[安全契约](0003-quorum-safety.md)
 
 这份文档记录实现过程中**必须知道**的 ZooKeeper 行为、踩过的坑，以及为什么代码长成现在这样。设计意图见 [`0001-redesign.md`](0001-redesign.md)。
 
@@ -58,19 +58,19 @@ init 容器因此要检查**静态配置实际指向的那个动态文件**（�
 
 ---
 
-## 3. 一个 reconcile 只做一个危险动作
+## 3. 调谐中的两个写入点
 
 `reconcile` 的顺序：
 
 1. 读取 CR、确保 superuser Secret；
 2. 观察 STS / Pod / `/zookeeper/config` / AdminServer；
-3. 纯函数 `plan` 决定 `AddMember` / `RemoveMember` / `Scale` / `RestartPod` / `Wait`；
+3. `plan` 决定 ZooKeeper 动作以及本轮的 StatefulSet 目标副本数；
 4. 纯函数 `build` 生成 ConfigMap / Service / PDB / Discovery / STS；
 5. SSA apply（ConfigMap 先，STS 最后）；
-6. 执行一个动作；
+6. 执行成员变更，或在 planner 返回 `None` 时检查滚动并删除 Pod；
 7. 更新 status。
 
-这样 operator 重启后只需要重新观察即可继续，不需要内存状态机；`status.operation` 只是给人看的进度，不是控制输入。
+副本数可在第 5 步改变，滚动删除仍可在第 6 步发生，因此一次调谐可能同时触发 StatefulSet 缩容和另一 Pod 重启。基线的 `status.operation` 记录进度，恢复依赖重新观测，缺少版本化的操作记录。
 
 ---
 
@@ -90,7 +90,7 @@ init 容器因此要检查**静态配置实际指向的那个动态文件**（�
 2. STS 副本 -1；
 3. 被移除的 Pod 退出，PVC 保留。
 
-**为什么一次只 ±1**：N=3 → 5 如果一次加两个，配置 quorum 会瞬间从 2 变成 3，而新成员尚未同步；逐成员变更把“不可用窗口”压到最小。planner 每次 reconfig 前都重新计算 `alive - quorum`。
+基线 planner 用成员数量和 StatefulSet 的期望副本数推进。两个数相同时，即使刚创建的 Pod 尚未同步，也可能开始下一名。ZooKeeper 3.9.7 会检查新配置能否形成已同步多数派，因此 `1→2` 会卡在第一步。[ZooKeeper 服务端校验](https://github.com/apache/zookeeper/blob/0cc8919035e246f6a6e3ebb4ef1df15c4243bce7/zookeeper-server/src/main/java/org/apache/zookeeper/server/PrepRequestProcessor.java#L519-L536)
 
 ---
 
@@ -102,7 +102,7 @@ init 容器因此要检查**静态配置实际指向的那个动态文件**（�
 - JVM 参数注入 `-Dzookeeper.DigestAuthenticationProvider.superDigest=super:<sha1-base64>`；
 - Go 客户端 `AddAuth("digest", "super:<password>")` 后执行 reconfig。
 
-没有使用 `skipACL=yes`。Secret 由 CR 拥有；如果被删除，operator 会重建并触发滚动（digest 变了）。
+基线生成的 Secret 由 CR 拥有。Secret 删除事件本身不会调度该 CR。后续因其他事件触发调谐时，controller 会生成新 Secret 并改变目标 revision。轮换期间的权限和版本过渡需要独立约束。
 
 ---
 
@@ -146,11 +146,11 @@ ZooKeeper 3.9 的 `/commands/srvr` 默认返回：
 `chooseRolloutVictim` 的规则：
 
 - 所有 Pod 必须 Ready，否则等待（避免“修一个坏节点”变成“升级卡死”）；
-- `len(members) > 2` 时要求 `ready - 1 >= quorum`；
+- `len(members) > 2` 时要求 `ready - 1 >= quorum`，其中 `ready` 数的是标签匹配的 Pod，因此 Ready 非投票者会被计入；
 - follower/observer 优先，leader 最后；
 - 单节点 / 双节点是特例：没有 quorum 富余，允许重启（承认短暂不可用）。
 
-STS 使用 `OnDelete`，所以 operator 不删 Pod 时，STS 控制器不会自己滚动。
+StatefulSet 使用 `OnDelete`。缺失 Pod 会从已发布的模板重建。基线先更新模板和 ConfigMap，再检查手动审批，因此独立驱逐可使新版本提前生效。
 
 ---
 
@@ -158,48 +158,28 @@ STS 使用 `OnDelete`，所以 operator 不删 Pod 时，STS 控制器不会自�
 
 - `storage.data.reclaimPolicy` 默认 `Retain`；
 - 删除 CR 时 finalizer：
-  1. 删除 STS；
+  1. 按名称删除 StatefulSet，基线缺少 controller UID 校验；
   2. 等待 Pod 消失；
-  3. 按卷策略删除 PVC（`data-` / `datalog-` 前缀分别判断）；
+  3. 按标签及名称前缀套用回收策略，基线无法确认 PVC 属于哪次 CR 创建；
   4. 删除 discovery ConfigMap；
   5. 移除 finalizer。
 - 缩容**不删 PVC**；重新扩容会复用。需要清理时由用户显式删除。
 
 ---
 
-## 10. 已验证的运行结果
+## 10. 三节点复核
 
-在单节点 k3s（Kubernetes 1.31）上实际运行：
+2026-12-02 在 `wk-research` 上测试基线提交。Kubernetes 为 `v1.37.1`，ZooKeeper 为 `3.9.7`。基线的三个投票者分别在 `master`、`worker1`、`worker2`。故障只注入独立的 `zkaudit-4d13712` 命名空间。
 
-```
-NAME   READY   REPLICAS   LEADER   VERSION   AGE
-zk     3       3          zk-2     3.9.7     5m
-```
+| 实测场景 | 观测 |
+|---|---|
+| `1→2` 与阻塞的 `3→5` | `1→2` 被服务端拒绝，旧成员仍可写入。另一次第 4 个 Pod 仍 Pending 时，第 5 个成员已提交。 |
+| `3→0→1` | 唯一启动的 Pod 保留旧三成员配置，无法提供服务。按原三成员恢复后可以读回停机前数据，三个 PVC 的 UID 保持。 |
+| 删除同名 CR、强制 SSA | 所有者为另一个对象的零副本 StatefulSet 被删除。另一个无主 ConfigMap 被覆盖并接管。 |
+| 缩容和配置修改同时提交 | `ports-2` 因缩容被删，`ports-0` 因滚动被删，两个删除发生于同一秒。 |
+| 投票者与 PDB | Ready 非投票 Pod 被算进滚动余量，重启投票者后重新选举。另一实验中 StatefulSet 仍有五成员，PDB 已允许驱逐三名。 |
+| 手动升级与 AdminServer | 无审批时 Eviction 重建使用新配置。修改 AdminServer 端口后，旧 Pod 正常服务，但控制器在目标端口探测失败。 |
+| 状态和准入 | 同一代观测到 `Degraded=True/QuorumLost` 后变为 `False/Healthy`，而 `Available` 仍为 False。CR 接纳卷大小修改，StatefulSet 拒绝卷模板变更。 |
+| Secret 与 RBAC | 健康 CR 的 Secret 被删除后，观察 15 秒仍未重建。显式触发 CR 事件后才重建。命名空间外的 Secret 写删权限用授权查询确认。 |
 
-条件：
-
-```
-Available=True/QuorumFormed     3 ready members (2 required), leader "zk-2"
-Progressing=False/Stable        cluster is at the desired revision
-Degraded=False/Healthy          quorum is available
-ConfigurationReady=True         all pods use the current configuration
-```
-
-已验证：
-
-- 3 → 5 → 3 在线扩缩容；
-- 配置变更触发 follower → leader 滚动；
-- 缩容后复用 PVC 重新加入；
-- `stopped` / 恢复；
-- `paused` 期间修改 replicas 不生效，恢复后继续；
-- 删除 CR 时 PVC 保留。
-
----
-
-## 11. 已知边界
-
-- `storage` 字段创建后不可变（StatefulSet volumeClaimTemplates 限制）；在线扩容待实现。
-- `operation.stopped` 期间修改 replicas 后恢复，seed 与 PVC 上旧动态配置可能短暂不一致；operator 会在 quorum 恢复后逐步收敛。
-- 偶数副本允许，但 quorum 成本更高；1→2 扩容会短暂不可用。
-- 未实现 TLS / ACL / Znode / ServiceMonitor；这些是路线图项。
-- operator 依赖 Pod IP 连接 AdminServer 与 ZooKeeper；在 operator 与集群网络隔离的环境中需要额外配置。
+健康路径完成 `3→5→3`，缩下来的 PVC 保留。覆盖扩缩容和随后滚动的 90 秒客户端采样有 89 次成功写入和一次连接关闭。这里的记录描述基线行为，修复版本的验收目标见[三节点回归验收](0003-quorum-safety.md#5-三节点回归验收)。

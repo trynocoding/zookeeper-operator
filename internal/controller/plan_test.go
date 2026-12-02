@@ -3,7 +3,9 @@ package controller
 import (
 	"testing"
 
+	"fmt"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
@@ -27,101 +29,122 @@ func testSts(replicas int32) *appsv1.StatefulSet {
 	}
 }
 
-func testConfig(ids ...int32) *ensemble.Config {
-	cfg := &ensemble.Config{Version: 42}
-	for _, id := range ids {
-		cfg.Members = append(cfg.Members, ensemble.Member{ID: id, Host: "zk-host", Role: "participant"})
+func planObserved(r *ClusterReconciler, zk *v1alpha1.ZookeeperCluster, replicas, voters, serving int32) *observed {
+	obs := &observed{sts: testSts(replicas), config: &ensemble.Config{Version: 42}}
+	for id := int32(1); id <= voters; id++ {
+		obs.config.Members = append(obs.config.Members, member(id, zk, r.ClusterDomain))
 	}
-	return cfg
+	for id := int32(1); id <= serving; id++ {
+		name := fmt.Sprintf("%s-%d", zk.Name, id-1)
+		role := "follower"
+		if id == 1 {
+			role = "leader"
+		}
+		obs.pods = append(obs.pods, readyPod(name, "h"))
+		obs.members = append(obs.members, ensemble.MemberStatus{
+			ID: id, PodName: name, Role: role, Reachable: true, Synced: true,
+		})
+	}
+	return obs
 }
 
-func TestPlanBootstrap(t *testing.T) {
+func TestPlanMembershipTransitions(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(3), &observed{})
-	if plan.kind != actionBootstrap || plan.stsReplicas != 3 {
-		t.Fatalf("plan = %+v, want bootstrap/3", plan)
+	for _, tt := range []struct {
+		name                                          string
+		current, voters, serving, target, pendingJoin int32
+		kind                                          actionKind
+		replicas                                      int32
+	}{
+		{"record join before starting second pod", 1, 1, 1, 2, 0, actionSaveJoin, 1},
+		{"start new ordinal after recording join", 1, 1, 1, 2, 2, actionResize, 2},
+		{"wait while second pod is missing", 2, 1, 1, 2, 2, actionWait, 2},
+		{"commit only after second pod serves", 2, 1, 2, 2, 2, actionAddMember, 2},
+		{"wait with fourth pod absent before planning fifth", 4, 3, 3, 5, 4, actionWait, 4},
+		{"clear intent after fourth vote committed and serving", 4, 4, 4, 5, 4, actionClearJoin, 4},
+		{"exclude unready voter after prior version reconfiguration", 4, 4, 3, 5, 0, actionWait, 4},
+		{"prepare to remove highest ordinal", 5, 5, 5, 3, 0, actionRemoveMember, 5},
+		{"shrink only in the barrier action", 5, 4, 5, 3, 0, actionShrink, 4},
+		{"recover legacy resize after adding membership", 3, 4, 3, 5, 0, actionResize, 4},
+		{"wait for the removed fourth pod to exit", 3, 3, 4, 3, 0, actionWait, 3},
+		{"steady state", 3, 3, 3, 3, 0, actionNone, 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			zk := testZk(tt.target)
+			zk.Status.PendingJoin = tt.pendingJoin
+			obs := planObserved(r, zk, tt.current, tt.voters, tt.serving)
+			got := r.plan(zk, obs)
+			if got.kind != tt.kind || got.stsReplicas != tt.replicas {
+				t.Fatalf("plan=%+v, want %s/%d", got, tt.kind, tt.replicas)
+			}
+		})
 	}
 }
 
-func TestPlanWithoutConfigDoesNotScale(t *testing.T) {
+func TestPlanStopAndRecoverCommittedMembership(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(5), &observed{sts: testSts(3)})
-	if plan.kind != actionNone || plan.stsReplicas != 3 {
-		t.Fatalf("plan = %+v, want none/3", plan)
+	zk := testZk(1)
+	zk.Spec.Operation.Stopped = true
+	obs := planObserved(r, zk, 3, 3, 3)
+	if got := r.plan(zk, obs); got.kind != actionSaveRecovery || got.stsReplicas != 3 {
+		t.Fatalf("stop without recovery checkpoint: %+v", got)
+	}
+	zk.Status.RecoveryReplicas, zk.Status.RecoveryVersion = 3, "2a"
+	if got := r.plan(zk, obs); got.kind != actionResize || got.stsReplicas != 0 {
+		t.Fatalf("stop with recovery checkpoint: %+v", got)
+	}
+	zk.Spec.Operation.Stopped = false
+	obs = &observed{sts: testSts(0)}
+	if got := r.plan(zk, obs); got.kind != actionResize || got.stsReplicas != 3 {
+		t.Fatalf("resume should start the original three peers: %+v", got)
+	}
+	if got := r.plan(zk, planObserved(r, zk, 3, 3, 3)); got.kind != actionClearRecovery {
+		t.Fatalf("recovery should finish before adjusting the target: %+v", got)
+	}
+	zk.Status.RecoveryReplicas = 0
+	if got := r.plan(zk, obs); got.kind != actionWait || got.stsReplicas != 0 {
+		t.Fatalf("stopped legacy workload with no checkpoint should wait: %+v", got)
 	}
 }
 
-func TestPlanStopped(t *testing.T) {
+func TestPlanWaitsForExpectedMembers(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
 	zk := testZk(3)
-	zk.Spec.Operation.Stopped = true
-	plan := r.plan(zk, &observed{sts: testSts(3), config: testConfig(1, 2, 3)})
-	if plan.kind != actionNone || plan.stsReplicas != 0 {
-		t.Fatalf("plan = %+v, want none/0", plan)
+	obs := planObserved(r, zk, 3, 3, 3)
+	obs.config.Members[2] = member(9, zk, r.ClusterDomain)
+	if got := r.plan(zk, obs); got.kind != actionWait || got.stsReplicas != 3 {
+		t.Fatalf("planner accepted foreign member: %+v", got)
+	}
+	obs.config = nil
+	obs.pods = []corev1.Pod{}
+	if got := r.plan(zk, obs); got.kind != actionWait || got.stsReplicas != 3 {
+		t.Fatalf("planner changed replicas with no membership: %+v", got)
+	}
+	if got := r.plan(zk, &observed{}); got.kind != actionBootstrap || got.stsReplicas != 3 {
+		t.Fatalf("new cluster failed to bootstrap: %+v", got)
 	}
 }
 
-func TestPlanScaleUp(t *testing.T) {
+func TestDisruptionFloorUsesCommittedMembership(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(5), &observed{sts: testSts(3), config: testConfig(1, 2, 3)})
-	if plan.kind != actionAddMember {
-		t.Fatalf("kind = %s, want AddMember", plan.kind)
-	}
-	if plan.member.ID != 4 {
-		t.Fatalf("member id = %d, want 4", plan.member.ID)
-	}
-	if plan.stsReplicas != 3 {
-		t.Fatalf("stsReplicas = %d, want 3 (no scale before reconfig)", plan.stsReplicas)
-	}
-}
-
-func TestPlanFinishScaleUp(t *testing.T) {
-	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(5), &observed{sts: testSts(3), config: testConfig(1, 2, 3, 4)})
-	if plan.kind != actionNone || plan.stsReplicas != 4 {
-		t.Fatalf("plan = %+v, want none/4", plan)
-	}
-}
-
-func TestPlanScaleDown(t *testing.T) {
-	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(3), &observed{sts: testSts(5), config: testConfig(1, 2, 3, 4, 5)})
-	if plan.kind != actionRemoveMember || plan.removeID != 5 {
-		t.Fatalf("plan = %+v, want RemoveMember/5", plan)
-	}
-	if plan.stsReplicas != 5 {
-		t.Fatalf("stsReplicas = %d, want 5 (no scale before reconfig)", plan.stsReplicas)
-	}
-}
-
-func TestPlanFinishScaleDown(t *testing.T) {
-	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(3), &observed{sts: testSts(5), config: testConfig(1, 2, 3, 4)})
-	if plan.kind != actionNone || plan.stsReplicas != 4 {
-		t.Fatalf("plan = %+v, want none/4", plan)
-	}
-}
-
-func TestPlanStable(t *testing.T) {
-	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(3), &observed{sts: testSts(3), config: testConfig(1, 2, 3)})
-	if plan.kind != actionNone || plan.stsReplicas != 3 {
-		t.Fatalf("plan = %+v, want none/3", plan)
-	}
-}
-
-func TestPlanReusesGaps(t *testing.T) {
-	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(3), &observed{sts: testSts(2), config: testConfig(1, 3)})
-	if plan.kind != actionAddMember || plan.member.ID != 2 {
-		t.Fatalf("plan = %+v, want AddMember/2", plan)
-	}
-}
-
-func TestPlanResumesFromZero(t *testing.T) {
-	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
-	plan := r.plan(testZk(3), &observed{sts: testSts(0), config: testConfig(1, 2, 3)})
-	if plan.kind != actionBootstrap || plan.stsReplicas != 3 {
-		t.Fatalf("plan = %+v, want bootstrap/3", plan)
+	zk := testZk(3)
+	for _, tt := range []struct {
+		name       string
+		sts, votes int32
+		unowned    int32
+		want       int32
+	}{
+		{"healthy stable cluster", 3, 3, 0, 2},
+		{"downsizing before reconfiguration", 5, 5, 0, 5},
+		{"downsizing after first reconfiguration", 5, 4, 0, 5},
+		{"matching unowned pod", 3, 3, 1, 3},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			obs := planObserved(r, zk, tt.sts, tt.votes, tt.votes)
+			obs.unownedPods = tt.unowned
+			if got := disruptionFloor(zk, obs); got != tt.want {
+				t.Fatalf("disruption floor=%d, want %d", got, tt.want)
+			}
+		})
 	}
 }

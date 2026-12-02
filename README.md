@@ -4,6 +4,7 @@
 
 > 设计文档：[`docs/design/0001-redesign.md`](docs/design/0001-redesign.md)  
 > 实现说明：[`docs/design/0002-implementation-notes.md`](docs/design/0002-implementation-notes.md)
+> 三节点审查与目标契约：[安全契约](docs/design/0003-quorum-safety.md)
 
 ---
 
@@ -11,9 +12,9 @@
 
 ZooKeeper 的难点不是“起一个 StatefulSet”，而是同时保证：
 
-- **多数派**：任何时刻存活投票成员数 ≥ ⌊N/2⌋+1；
+- **多数派**：计划内变更需要为已提交的投票配置保留多数派；
 - **成员变更**：扩容/缩容不能靠“改副本数 + 重启”草率完成；
-- **升级顺序**：先 follower、后 leader，任何一步都不能丢 quorum；
+- **升级顺序**：优先重启 follower，每次推进前验证剩余投票者的余量；
 - **数据保留**：缩容/删除时默认不删 PVC；
 - **可观测**：leader、成员角色、同步状态、操作进度都要能直接从 API 读到。
 
@@ -23,63 +24,15 @@ pravega/zookeeper-operator 证明了“动态成员管理”的方向，但把 r
 
 ## 核心设计
 
-### 1. Quorum 是硬约束，不是文档
+ZooKeeper 已提交配置决定投票成员。调谐器分别观测成员表、成员的 ZooKeeper Zab 协议阶段、Pod Ready 和 StatefulSet 副本数。
 
-```text
-quorum(n) = floor(n/2) + 1
-```
+- 扩容先记录待加入成员，启动相应 Pod，确认该成员同步后才提交加入。缩容在确认移除后的 quorum 写入后才缩 StatefulSet。两者与滚动串行。
+- 停止前记录已提交的配置版本与成员范围。恢复时先启动原成员，读到原配置并恢复 quorum 后再调谐新副本目标。
+- 静态配置由不可变 ConfigMap 按 revision 固定。手动升级的审批发生在发布新 StatefulSet 模板之前。滚动逐个使用 Eviction API，探测使用 Pod 实际运行的端口。
+- SSA 仅更新确认归属的对象。PVC 按生命周期保留，删除时校验归属及 UID。
+- 状态分别表达已接收代际、运维进度和成员的运行状态。业务读写成功依然以客户端实测为准。
 
-- 任何成员变更一次只做 **±1**：扩容先 `reconfig add` 再扩 STS，缩容先 `reconfig remove` 再缩 STS。
-- 任何 Pod 重启前检查 `ready - 1 >= quorum(members)`；不满足就等待并给出 condition reason。
-- PDB 默认 `minAvailable = quorum(replicas)`：3 节点 → 2，5 节点 → 3。
-
-### 2. 一个可恢复的调谐状态机
-
-每次调谐只执行 **一个有副作用的动作**：
-
-```
-observe → build (pure) → plan (pure) → apply (SSA) → act (one step) → status
-```
-
-动作包括 `AddMember`、`RemoveMember`、`Scale`、`RestartPod`、`Wait`。进度写入 `status.operation`，operator 重启后从当前 phase 继续。
-
-### 3. Server-Side Apply，而不是手写同步
-
-所有子资源通过 SSA 写入，字段管理器固定为 `zookeeper-operator`：
-
-- 没有 `SyncStatefulSet` / `SyncService`；
-- 没有把 `resourceVersion` 塞进 label；
-- 没有把默认值写回 `spec`；
-- 配置变更通过 Pod 模板上的 `zookeeper.operator.io/revision` / `config-hash` 注解精确触发滚动。
-
-### 4. 动态成员变更
-
-使用 `github.com/go-zookeeper/zk` 的 `IncrementalReconfig`：
-
-1. 从 `/zookeeper/config` 读取当前成员和配置版本；
-2. 以配置版本作为 CAS token，一次添加/移除一个成员；
-3. 版本冲突时重新读取、重新计划；
-4. 新成员以 participant 加入，readiness 要求 `Mode: follower|leader` 且 Pod Ready；
-5. 缩容后保留 PVC；重新扩容复用 PVC 时，init 容器会检测本地动态配置是否包含自己的 myid，不包含则用当前 seed 重置（修复“成员被移除后重加”的经典坑）。
-
-### 5. Leader-aware 滚动升级
-
-- StatefulSet 使用 `updateStrategy: OnDelete`，operator 自己决定删哪个 Pod；
-- 先删 follower/observer，leader 最后；
-- 每一步等待新 Pod Ready、加入 ensemble、且 quorum 仍有富余；
-- 支持 `upgrade.strategy: Manual`：计划停在 `WaitingForApproval`，用户给 CR 加注解 `zookeeper.operator.io/approve-upgrade: <plan-hash>` 才执行；
-- 不自动回滚（ZooKeeper 跨版本降级不受支持），失败时保持 `Degraded` 并停止后续步骤。
-
-### 6. 标准状态与发现契约
-
-`status.conditions` 使用标准 `metav1.Condition`：
-
-| Type | True 的含义 |
-|---|---|
-| `Available` | 有 leader，且 ready 投票成员 ≥ quorum |
-| `Progressing` | spec 代际未处理完，或长操作进行中 |
-| `Degraded` | 丢失 quorum，或最近一次操作失败 |
-| `ConfigurationReady` | 所有 Pod 都使用了当前配置 hash |
+协议、旧版本反例和验收条件见[安全契约](docs/design/0003-quorum-safety.md)。
 
 同时生成 `<name>-discovery` ConfigMap：
 
@@ -175,10 +128,10 @@ zk     3       3          zk-2     3.9.7     5m
 ### 常用操作
 
 ```bash
-# 在线扩容（3 → 5，先 reconfig 加成员，再扩 STS）
+# 扩容（3 → 5，逐个启动并确认新成员）
 kubectl patch zk zk --type merge -p '{"spec":{"replicas":5}}'
 
-# 缩容（5 → 3，先 reconfig 移除，再缩 STS；PVC 默认保留）
+# 缩容（5 → 3，PVC 保留）
 kubectl patch zk zk --type merge -p '{"spec":{"replicas":3}}'
 
 # 改配置触发 leader-last 滚动
@@ -187,26 +140,16 @@ kubectl patch zk zk --type merge -p '{"spec":{"config":{"syncLimit":4}}}'
 # 停止（缩到 0，保留 PVC）
 kubectl patch zk zk --type merge -p '{"spec":{"operation":{"stopped":true}}}'
 
-# 恢复
+# 恢复（先恢复停止前的投票成员）
 kubectl patch zk zk --type merge -p '{"spec":{"operation":{"stopped":false}}}'
 
 # 暂停调谐（不改变现有资源）
 kubectl patch zk zk --type merge -p '{"spec":{"operation":{"paused":true}}}'
 ```
 
-### 已验证场景
+### 三节点现场验证
 
-| 场景 | 结果 |
-|---|---|
-| 3 节点首次创建 | 3/3 Ready，leader 自动选出 |
-| 3 → 5 在线扩容 | 逐成员 reconfig，`Available=True` 全程保持 |
-| 5 → 3 在线缩容 | 先移除成员再缩 STS，PVC 保留 |
-| 配置变更滚动 | 先 follower、后 leader，全程 quorum 不丢 |
-| 缩容后复用 PVC 重新加入 | init 容器检测 myid 不在当前动态配置后重置，成功加入 |
-| `operation.stopped` | STS 缩到 0，PVC 与 discovery 保留 |
-| 从 stopped 恢复 | 按 bootstrap 路径拉起，重建 quorum |
-| `operation.paused` | 不修改子资源；改 replicas 也不会生效，恢复后继续 |
-| 删除 CR（Retain） | PVC/数据保留，仅删除受控资源 |
+在 Kubernetes `v1.37.1`、ZooKeeper `3.9.7` 上，基线提交 `4d137126` 完成三成员部署和健康路径上的 `3→5→3`，缩容后保留 PVC。覆盖扩缩容及后续滚动的 90 秒采样中，90 次客户端写入成功 89 次，一次在滚动中连接关闭。停止后改小副本、同名 StatefulSet 误删和手动审批绕过等反例见 [三节点复核](docs/design/0002-implementation-notes.md#10-三节点复核)。
 
 ---
 
@@ -267,7 +210,7 @@ spec:
 | spec 默认值回写 | ❌ 有 | ❌ 无 | ❌ 无 |
 | 标准 conditions | ❌ 自定义 | ❌ 自定义 | ✅ `metav1.Condition` |
 | discovery 契约 | ❌ | ✅ | ✅ |
-| PDB 按 quorum | 固定 1 | 固定 1 | ✅ 公式推导 |
+| PDB 默认策略 | 固定 1 | 固定 1 | 按已提交配置和过渡状态保护投票多数派 |
 | PVC 保留 | 默认 Retain | 取决于存储类 | ✅ 默认 Retain |
 | 平台依赖 | 无 | Stackable 全家桶 | 无 |
 | 许可证 | Apache-2.0 | OSL-3.0 | Apache-2.0 |
@@ -304,9 +247,9 @@ go test -race ./...
 - StatefulSet 关键字段（Parallel / OnDelete / 探针 / init 脚本 / PVC）；
 - PDB 按 quorum；
 - `/zookeeper/config` 解析、superuser digest、reconfig server line；
-- planner 的 bootstrap / 扩容 / 缩容 / 停止 / 恢复 / 空洞 ID 复用；
+- planner 的 bootstrap、成员变更阶段、停止恢复和不匹配成员表的阻塞；
 - status 的 Available / Degraded / ConfigurationReady / operation；
-- rollout victim 选择（follower 优先、leader 最后、未 Ready 等待、单节点特例）；
+- rollout victim 选择（follower 优先、leader 最后、排除非投票者、单节点保护）；
 - PVC 保留策略。
 
 ---
@@ -323,13 +266,13 @@ go test -race ./...
 
 ---
 
-## 已知限制
+## 使用与升级边界
 
-- 偶数副本允许但会提示：N=4 的 quorum 是 3，容错只有 1。
-- 从 1 节点扩到 2 节点会短暂丢失 quorum（2 的 quorum 是 2），这是 ZooKeeper 的数学性质。
-- `operation.stopped` 期间修改 `replicas` 后恢复，成员变更会在恢复后按当前配置逐步收敛；极端情况下需要人工确认。
-- `storage` 字段创建后不可变（PVC 模板不可变）；在线扩容在路线图中。
-- ZooKeeper 3.9 的 AdminServer 默认返回 JSON；如果用户关闭 AdminServer，operator 会回退到 4lw `srvr`（需要保留 `srvr` 白名单）。
+- 单节点或双节点没有在线滚动余量。自动滚动会等待，扩充投票成员后才能继续；计划停机单独管理。
+- StatefulSet 卷模板不可变，在线扩容仍在路线图中。旧版未标记归属的 PVC 可以继续由现有 StatefulSet 挂载，自动清理会保留它们。重建同名集群时，已有 PVC 需要显式恢复处理。
+- 旧版已经停在零副本、且没有可信恢复记录的集群，应先核实停止前的成员数和保留卷。恢复原集群的管理 Secret 时需保留正确的 CR 所有者和原凭据。
+- 默认清单部署在 `zookeeper-operator-system`，只管理 `default`。调整管理范围时同时修改 Deployment 的 `--watch-namespace` 和工作负载 RoleBinding。旧版同名 ClusterRoleBinding 需要在确认新绑定生效后单独移除，重新 apply 不会删除它。
+- AdminServer Service 限于 ClusterIP。默认管理路径核对 Zab 阶段与 leader 身份，关闭 AdminServer 时，观测改用白名单中的 4lw `srvr` 和 ZooKeeper 事务 epoch。
 
 ---
 

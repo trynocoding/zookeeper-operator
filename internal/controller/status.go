@@ -37,7 +37,7 @@ func (r *ClusterReconciler) updateStatus(
 	}
 	old := zk.DeepCopy()
 	zk.Status = status
-	return r.Status().Patch(ctx, zk, client.MergeFrom(old))
+	return r.Status().Patch(ctx, zk, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 }
 
 func (r *ClusterReconciler) failWithStatus(
@@ -69,7 +69,7 @@ func (r *ClusterReconciler) computeStatus(
 	status.ReadyReplicas = int32(readyCount(obs))
 	status.Replicas = observedReplicas(obs)
 	if obs.config != nil && len(obs.config.Members) > 0 {
-		status.Quorum = v1alpha1.Quorum(int32(len(obs.config.Members)))
+		status.Quorum = v1alpha1.Quorum(votingSize(obs.config))
 	} else {
 		status.Quorum = v1alpha1.Quorum(zk.Spec.Replicas)
 	}
@@ -259,7 +259,9 @@ func (r *ClusterReconciler) conditions(
 		ObservedGeneration: generation,
 	})
 
-	degraded := op.Phase == v1alpha1.OperationPhaseFailed || (!stopped && previouslyAvailable && !availableNow)
+	previouslyDegraded := meta.FindStatusCondition(zk.Status.Conditions, ConditionDegraded)
+	quorumLost := previouslyAvailable || previouslyDegraded != nil && previouslyDegraded.Reason == "QuorumLost"
+	degraded := op.Phase == v1alpha1.OperationPhaseFailed || (!stopped && quorumLost && !availableNow)
 	degradedReason := "Healthy"
 	degradedMessage := "quorum is available"
 	if stopped {
@@ -301,11 +303,12 @@ func configurationReady(zk *v1alpha1.ZookeeperCluster, obs *observed, res *build
 	if zk.Spec.Operation.Stopped && len(obs.pods) == 0 {
 		return true
 	}
-	if res == nil || len(obs.pods) == 0 {
+	if res == nil || len(obs.pods) != int(zk.Spec.Replicas) || readyVoting(obs) != int(zk.Spec.Replicas) {
 		return false
 	}
 	for i := range obs.pods {
-		if obs.pods[i].Annotations[build.ConfigHashAnnotation] != res.ConfigHash {
+		if obs.pods[i].Annotations[build.ConfigHashAnnotation] != res.ConfigHash ||
+			res.StatefulSet != nil && obs.pods[i].Annotations[build.RevisionAnnotation] != res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation] {
 			return false
 		}
 	}
@@ -325,13 +328,11 @@ func readyVoting(obs *observed) int {
 	if obs.config == nil {
 		return 0
 	}
-	ready := map[int32]bool{}
-	for i := range obs.pods {
-		ready[podID(obs.pods[i].Name)] = isPodReady(&obs.pods[i])
-	}
 	count := 0
-	for _, member := range obs.config.Members {
-		if ready[member.ID] {
+	leader := leaderPod(obs)
+	for i := range obs.pods {
+		pod := &obs.pods[i]
+		if votingMember(obs.config, podID(pod.Name)) && servingVoter(obs, pod) && synchronizedWith(obs, pod, leader) {
 			count++
 		}
 	}
@@ -340,7 +341,7 @@ func readyVoting(obs *observed) int {
 
 func quorumOf(obs *observed, zk *v1alpha1.ZookeeperCluster) int32 {
 	if obs.config != nil && len(obs.config.Members) > 0 {
-		return v1alpha1.Quorum(int32(len(obs.config.Members)))
+		return v1alpha1.Quorum(votingSize(obs.config))
 	}
 	return v1alpha1.Quorum(zk.Spec.Replicas)
 }

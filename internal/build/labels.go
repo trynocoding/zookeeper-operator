@@ -26,6 +26,8 @@ func CommonLabels(c *v1alpha1.ZookeeperCluster) map[string]string {
 	return labels
 }
 
+const ClusterUIDLabel = "zookeeper.operator.io/cluster-uid"
+
 // VolumeClaimLabels are stable and are not allowed to include version labels because
 // volumeClaimTemplates are immutable.
 func VolumeClaimLabels(c *v1alpha1.ZookeeperCluster) map[string]string {

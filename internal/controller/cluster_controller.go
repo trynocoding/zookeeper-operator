@@ -11,6 +11,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"net"
+	"strconv"
+	"strings"
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -50,6 +53,7 @@ const (
 // ClusterReconciler reconciles a ZookeeperCluster.
 type ClusterReconciler struct {
 	client.Client
+	APIReader     client.Reader
 	Scheme        *runtime.Scheme
 	Recorder      record.EventRecorder
 	ClusterDomain string
@@ -58,16 +62,17 @@ type ClusterReconciler struct {
 	NewEnsembleClient func(ctx context.Context, endpoints []string, superUser string, adminPort int32) (ensemble.Client, error)
 }
 
-// +kubebuilder:rbac:groups=zookeeper.operator.io,resources=zookeeperclusters,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=zookeeper.operator.io,resources=zookeeperclusters,verbs=get;list;watch;update;patch
 // +kubebuilder:rbac:groups=zookeeper.operator.io,resources=zookeeperclusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=zookeeper.operator.io,resources=zookeeperclusters/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core,resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;delete
-// +kubebuilder:rbac:groups=core,resources=services;configmaps;secrets,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=core,resources=services;configmaps,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
 // +kubebuilder:rbac:groups=policy,resources=poddisruptionbudgets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile implements the controller-runtime Reconciler interface.
 func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -101,15 +106,23 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 type actionKind string
 
 const (
-	actionNone         actionKind = "None"
-	actionBootstrap    actionKind = "Bootstrap"
-	actionAddMember    actionKind = "AddMember"
-	actionRemoveMember actionKind = "RemoveMember"
-	actionRollout      actionKind = "Rollout"
+	actionNone          actionKind = "None"
+	actionBootstrap     actionKind = "Bootstrap"
+	actionWait          actionKind = "Wait"
+	actionResize        actionKind = "Resize"
+	actionShrink        actionKind = "Shrink"
+	actionSaveJoin      actionKind = "SaveJoin"
+	actionClearJoin     actionKind = "ClearJoin"
+	actionSaveRecovery  actionKind = "SaveRecovery"
+	actionClearRecovery actionKind = "ClearRecovery"
+	actionAddMember     actionKind = "AddMember"
+	actionRemoveMember  actionKind = "RemoveMember"
+	actionRollout       actionKind = "Rollout"
 )
 
 type plannedAction struct {
 	kind        actionKind
+	message     string
 	member      ensemble.Member
 	removeID    int32
 	stsReplicas int32
@@ -120,20 +133,50 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 
 	user, pass, err := r.ensureSuperUser(ctx, zk)
 	if err != nil {
-		return ctrl.Result{}, err
+		return r.fail(ctx, zk, &observed{}, err)
 	}
 	digest := ensemble.SuperUserDigest(user, pass)
 	auth := ensemble.SuperUserAuth(user, pass)
 
 	obs, err := r.observe(ctx, zk, auth)
 	if err != nil {
-		return ctrl.Result{}, err
+		return r.fail(ctx, zk, &observed{}, err)
 	}
 	if obs.client != nil {
 		defer obs.client.Close()
 	}
 
 	plan := r.plan(zk, obs)
+	if obs.sts == nil && !zk.Spec.Operation.Stopped {
+		if err := r.checkBootstrapPVCs(ctx, zk); err != nil {
+			return r.fail(ctx, zk, obs, err)
+		}
+	}
+	if plan.kind == actionSaveJoin && !usesPinnedConfig(&obs.sts.Spec.Template) {
+		plan.kind = actionNone
+	}
+	if obs.sts == nil && zk.Spec.Operation.Stopped {
+		op := completedOperation(currentOperation(zk), "cluster is stopped")
+		return ctrl.Result{}, r.updateStatus(ctx, zk, obs, nil, op)
+	}
+
+	switch plan.kind {
+	case actionSaveJoin:
+		return r.checkpoint(ctx, zk, func(s *v1alpha1.ZookeeperClusterStatus) {
+			s.PendingJoin = plan.stsReplicas + 1
+		})
+	case actionClearJoin:
+		return r.checkpoint(ctx, zk, func(s *v1alpha1.ZookeeperClusterStatus) { s.PendingJoin = 0 })
+	case actionSaveRecovery:
+		return r.checkpoint(ctx, zk, func(s *v1alpha1.ZookeeperClusterStatus) {
+			s.RecoveryReplicas = plan.stsReplicas
+			s.RecoveryVersion = strconv.FormatInt(obs.config.Version, 16)
+		})
+	case actionClearRecovery:
+		return r.checkpoint(ctx, zk, func(s *v1alpha1.ZookeeperClusterStatus) {
+			s.RecoveryReplicas, s.RecoveryVersion = 0, ""
+		})
+	}
 
 	seed, err := r.seed(zk, obs)
 	if err != nil {
@@ -146,17 +189,69 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		ClusterDomain:   r.ClusterDomain,
 		SuperUserDigest: digest,
 		Replicas:        plan.stsReplicas,
+		DisruptionFloor: disruptionFloor(zk, obs),
 	})
 	if err != nil {
 		r.Recorder.Event(zk, corev1.EventTypeWarning, "InvalidConfiguration", err.Error())
 		return r.fail(ctx, zk, obs, fmt.Errorf("building resources: %w", err))
 	}
 
+	if joinSeed := r.joinSeed(zk, obs); joinSeed != "" {
+		res.ConfigMap.Data[build.JoinSeedKey] = joinSeed
+		res.ConfigMap.Data[build.JoinIDKey] = strconv.FormatInt(int64(zk.Status.PendingJoin), 10)
+		res.ConfigMap.Data[build.JoinVersionKey] = strconv.FormatInt(obs.config.Version, 16)
+	}
+	if obs.sts != nil {
+		preserveClaimTemplateIdentity(obs.sts, res.StatefulSet)
+	}
+	if obs.sts != nil {
+		var legacy corev1.ConfigMap
+		if err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &legacy); err == nil && ownedObject(&legacy, zk) {
+			res.ConfigMap.Data["zoo.cfg"] = legacy.Data["zoo.cfg"]
+			res.ConfigMap.Data["logback.xml"] = legacy.Data["logback.xml"]
+		}
+	}
+	if obs.sts != nil && (plan.kind != actionNone || zk.Spec.Operation.Stopped) {
+		if err := r.keepRunningRevision(ctx, zk, obs.sts, res); err != nil {
+			return r.fail(ctx, zk, obs, err)
+		}
+	}
+	if obs.sts != nil && statefulReplicas(obs.sts) > 0 && !zk.Spec.Operation.Stopped &&
+		(plan.kind == actionResize || plan.kind == actionShrink || plan.kind == actionAddMember || plan.kind == actionRemoveMember) {
+		protected, err := r.membershipDisruptionsBlocked(ctx, zk, res.PodDisruptionBudget)
+		if err != nil {
+			return r.fail(ctx, zk, obs, err)
+		}
+		if !protected {
+			plan.kind = actionWait
+			plan.stsReplicas = statefulReplicas(obs.sts)
+			plan.message = "waiting for the disruption budget to block concurrent evictions"
+			res.StatefulSet.Spec.Replicas = &plan.stsReplicas
+		}
+	}
+	if plan.kind == actionShrink {
+		if err := obs.client.ConfirmConfig(ctx, obs.config.Version); err != nil {
+			return r.fail(ctx, zk, obs, fmt.Errorf("waiting for removed member configuration to commit: %w", err))
+		}
+	}
+	if obs.sts != nil && statefulReplicas(obs.sts) > 0 &&
+		zk.Spec.Upgrade.Strategy == v1alpha1.UpgradeStrategyManual &&
+		obs.sts.Spec.Template.Annotations[build.RevisionAnnotation] != res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation] {
+		hash := planHash(zk, res)
+		if !upgradeApproved(zk, hash) {
+			op := startOperation(currentOperation(zk), v1alpha1.OperationTypeUpgrade, v1alpha1.OperationPhaseWaitingForApproval,
+				"manual upgrade waiting for annotation "+build.ApproveUpgradeAnnotation+"="+hash)
+			op.PlanHash = hash
+			return ctrl.Result{RequeueAfter: requeueNormal}, r.updateStatus(ctx, zk, obs, res, op)
+		}
+	}
 	if err := r.apply(ctx, zk, res); err != nil {
-		return ctrl.Result{}, err
+		return r.fail(ctx, zk, obs, err)
 	}
 
-	if plan.kind == actionNone && obs.config != nil && needsRollout(obs, res.StatefulSet) {
+	if plan.kind == actionNone && !zk.Spec.Operation.Stopped && obs.sts != nil &&
+		obs.config != nil && statefulReplicas(obs.sts) == plan.stsReplicas &&
+		(int32(len(obs.config.Members)) == zk.Spec.Replicas || !usesPinnedConfig(&obs.sts.Spec.Template)) && needsRollout(obs, res.StatefulSet) {
 		plan.kind = actionRollout
 	}
 
@@ -164,6 +259,13 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	result := ctrl.Result{}
 
 	switch plan.kind {
+	case actionWait:
+		op = startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhasePlanning, plan.message)
+		result.RequeueAfter = requeueNormal
+	case actionResize, actionShrink:
+		op = startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhaseScaling,
+			fmt.Sprintf("waiting for StatefulSet to reach %d replicas", plan.stsReplicas))
+		result.RequeueAfter = requeueFast
 	case actionBootstrap:
 		op = startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhaseScaling, "waiting for the ensemble to bootstrap")
 		result.RequeueAfter = requeueProgress
@@ -184,7 +286,7 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		if cfg, err := obs.client.Config(ctx); err == nil {
 			obs.config = cfg
 		}
-		op.Message = fmt.Sprintf("member %d added; scaling StatefulSet", plan.member.ID)
+		op.Message = fmt.Sprintf("member %d added; waiting for committed membership", plan.member.ID)
 		result.RequeueAfter = requeueFast
 
 	case actionRemoveMember:
@@ -222,23 +324,28 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		op = startOperation(op, v1alpha1.OperationTypeUpgrade, v1alpha1.OperationPhaseRolling,
 			fmt.Sprintf("restarting pod %s", victim.Name))
 		op.Progress = build.FormatProgress(updated, total)
-		if zk.Spec.Upgrade.Strategy == v1alpha1.UpgradeStrategyManual && !upgradeApproved(zk, planHash(res)) {
-			op.Phase = v1alpha1.OperationPhaseWaitingForApproval
-			op.PlanHash = planHash(res)
-			op.Message = "manual upgrade waiting for annotation " + build.ApproveUpgradeAnnotation + "=" + op.PlanHash
+		uid := victim.UID
+		eviction := &policyv1.Eviction{
+			ObjectMeta:    metav1.ObjectMeta{Name: victim.Name, Namespace: victim.Namespace},
+			DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
+		}
+		if err := r.SubResource("eviction").Create(ctx, victim, eviction); apierrors.IsTooManyRequests(err) {
+			op.Message = fmt.Sprintf("waiting for the disruption budget to allow eviction of %s", victim.Name)
 			result.RequeueAfter = requeueNormal
 			break
+		} else if apierrors.IsNotFound(err) {
+			result.RequeueAfter = requeueFast
+			break
+		} else if err != nil {
+			return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("evicting pod %s: %w", victim.Name, err))
 		}
 		logger.Info("restarting ZooKeeper pod", "pod", victim.Name, "role", roleOf(obs, victim.Name))
-		if err := r.Delete(ctx, victim, client.PropagationPolicy(metav1.DeletePropagationBackground)); err != nil && !apierrors.IsNotFound(err) {
-			return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("deleting pod %s: %w", victim.Name, err))
-		}
 		r.Recorder.Eventf(zk, corev1.EventTypeNormal, "PodRestarted", "restarted ZooKeeper pod %s", victim.Name)
 		result.RequeueAfter = requeueProgress
 
 	default:
 		wasActive := operationActive(op)
-		if zk.Spec.Operation.Stopped && obs.sts != nil && obs.sts.Spec.Replicas != nil && *obs.sts.Spec.Replicas != 0 {
+		if zk.Spec.Operation.Stopped && (statefulReplicas(obs.sts) != 0 || len(obs.pods) > 0) {
 			op = startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhaseScaling, "scaling down to zero")
 			result.RequeueAfter = requeueProgress
 		} else if zk.Spec.Operation.Stopped {
@@ -274,53 +381,56 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	return result, nil
 }
 
-// plan decides the next unsafe action and the StatefulSet replica count. It is a pure
-// function of the CR and the observed cluster.
-func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) plannedAction {
-	current := int32(0)
-	if obs.sts != nil && obs.sts.Spec.Replicas != nil {
-		current = *obs.sts.Spec.Replicas
-	}
-	spec := zk.Spec.Replicas
+func (r *ClusterReconciler) checkpoint(ctx context.Context, zk *v1alpha1.ZookeeperCluster, update func(*v1alpha1.ZookeeperClusterStatus)) (ctrl.Result, error) {
+	old := zk.DeepCopy()
+	update(&zk.Status)
+	err := r.Status().Patch(ctx, zk, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
+	return ctrl.Result{RequeueAfter: requeueFast}, err
+}
 
-	if zk.Spec.Operation.Stopped {
-		return plannedAction{kind: actionNone, stsReplicas: 0}
+func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet, res *build.Resources) error {
+	var config corev1.ConfigMap
+	if err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &config); err != nil {
+		return err
 	}
-	if obs.sts == nil || current == 0 {
-		return plannedAction{kind: actionBootstrap, stsReplicas: spec}
+	if !ownedObject(&config, zk) {
+		return fmt.Errorf("ConfigMap %s is not controlled by %s", config.Name, zk.Name)
 	}
-	if obs.config == nil {
-		// Bootstrap in progress, or the ensemble is unreachable. Never change membership or
-		// replicas without a trustworthy view; that is how split configs happen.
-		return plannedAction{kind: actionNone, stsReplicas: current}
-	}
+	res.ConfigMap.Data["zoo.cfg"] = config.Data["zoo.cfg"]
+	res.ConfigMap.Data["logback.xml"] = config.Data["logback.xml"]
+	res.StatefulSet.Spec.Template = *sts.Spec.Template.DeepCopy()
+	res.ConfigHash = res.StatefulSet.Spec.Template.Annotations[build.ConfigHashAnnotation]
+	res.StaticConfig = nil
+	return nil
+}
 
-	memberCount := int32(len(obs.config.Members))
-
-	// Finish an in-flight scale step before starting another.
-	if memberCount < current {
-		return plannedAction{kind: actionNone, stsReplicas: memberCount}
-	}
-	if memberCount > current {
-		return plannedAction{kind: actionNone, stsReplicas: memberCount}
-	}
-
-	if memberCount < spec {
-		id := nextMemberID(obs.config, spec)
-		return plannedAction{
-			kind:        actionAddMember,
-			member:      member(id, zk, r.ClusterDomain),
-			stsReplicas: current,
+func usesPinnedConfig(template *corev1.PodTemplateSpec) bool {
+	for _, volume := range template.Spec.Volumes {
+		if volume.Name == build.StaticConfigVolumeName {
+			return true
 		}
 	}
-	if memberCount > spec {
-		return plannedAction{
-			kind:        actionRemoveMember,
-			removeID:    removableMemberID(obs.config, spec),
-			stsReplicas: current,
-		}
+	return false
+}
+
+func (r *ClusterReconciler) membershipDisruptionsBlocked(ctx context.Context, zk *v1alpha1.ZookeeperCluster, desired *policyv1.PodDisruptionBudget) (bool, error) {
+	var pdb policyv1.PodDisruptionBudget
+	err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(desired), &pdb)
+	if apierrors.IsNotFound(err) {
+		return false, nil
 	}
-	return plannedAction{kind: actionNone, stsReplicas: spec}
+	if err != nil {
+		return false, err
+	}
+	return ownedObject(&pdb, zk) && pdb.Spec.MinAvailable != nil && pdb.Spec.MinAvailable.IntValue() >= desired.Spec.MinAvailable.IntValue() &&
+		pdb.Status.ObservedGeneration == pdb.Generation && pdb.Status.DisruptionsAllowed == 0 && len(pdb.Status.DisruptedPods) == 0, nil
+}
+
+func statefulReplicas(sts *appsv1.StatefulSet) int32 {
+	if sts != nil && sts.Spec.Replicas != nil {
+		return *sts.Spec.Replicas
+	}
+	return 0
 }
 
 func (r *ClusterReconciler) apply(ctx context.Context, zk *v1alpha1.ZookeeperCluster, res *build.Resources) error {
@@ -331,10 +441,26 @@ func (r *ClusterReconciler) apply(ctx context.Context, zk *v1alpha1.ZookeeperClu
 		res.AdminService,
 		res.MetricsService,
 		res.PodDisruptionBudget,
-		res.Discovery,
-		res.StatefulSet,
 	}
-	for _, obj := range objects {
+	if res.Discovery != nil {
+		objects = append(objects, res.Discovery)
+	}
+	if res.StaticConfig != nil {
+		objects = append(objects, res.StaticConfig)
+	}
+	objects = append(objects, res.StatefulSet)
+	live := make([]client.Object, len(objects))
+	for i, obj := range objects {
+		if obj == nil {
+			continue
+		}
+		var err error
+		live[i], err = r.checkOwnership(ctx, zk, obj)
+		if err != nil {
+			return err
+		}
+	}
+	for i, obj := range objects {
 		if obj == nil {
 			continue
 		}
@@ -346,10 +472,17 @@ func (r *ClusterReconciler) apply(ctx context.Context, zk *v1alpha1.ZookeeperClu
 			return err
 		}
 		obj.GetObjectKind().SetGroupVersionKind(gvk)
-		if err := r.Patch(ctx, obj, client.Apply,
-			client.FieldOwner(build.FieldManager),
-			client.ForceOwnership,
-		); err != nil {
+		if live[i] == nil {
+			if err := r.Create(ctx, obj, client.FieldOwner(build.FieldManager)); err != nil {
+				return fmt.Errorf("creating %T %s: %w", obj, obj.GetName(), err)
+			}
+			continue
+		}
+		if err := r.migrateCreateFields(ctx, live[i]); err != nil {
+			return fmt.Errorf("migrating managed fields on %T %s: %w", obj, obj.GetName(), err)
+		}
+		obj.SetResourceVersion(live[i].GetResourceVersion())
+		if err := r.Patch(ctx, obj, client.Apply, client.FieldOwner(build.FieldManager), client.ForceOwnership); err != nil {
 			return fmt.Errorf("applying %T %s: %w", obj, obj.GetName(), err)
 		}
 	}
@@ -373,23 +506,41 @@ func (r *ClusterReconciler) deleteDiscoveryIfOwned(ctx context.Context, zk *v1al
 	if !metav1.IsControlledBy(&cm, zk) {
 		return nil
 	}
-	return client.IgnoreNotFound(r.Delete(ctx, &cm))
+	return client.IgnoreNotFound(r.Delete(ctx, &cm, deleteUID(&cm)))
 }
 
 func (r *ClusterReconciler) ensureSuperUser(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (string, string, error) {
 	var secret corev1.Secret
 	key := client.ObjectKey{Namespace: zk.Namespace, Name: build.SuperUserSecretName(zk)}
-	err := r.Get(ctx, key, &secret)
+	err := r.liveReader().Get(ctx, key, &secret)
+	var sts appsv1.StatefulSet
+	stsErr := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts)
+	if stsErr != nil && !apierrors.IsNotFound(stsErr) {
+		return "", "", stsErr
+	}
+	if stsErr == nil && !ownedObject(&sts, zk) {
+		return "", "", fmt.Errorf("StatefulSet %s is not controlled by %s", sts.Name, zk.Name)
+	}
 	if err == nil {
+		if !ownedObject(&secret, zk) {
+			return "", "", fmt.Errorf("secret %s is not controlled by %s", key.Name, zk.Name)
+		}
 		user := string(secret.Data[superUserNameKey])
 		pass := string(secret.Data[superUserPassKey])
 		if user == "" || pass == "" {
 			return "", "", fmt.Errorf("secret %s must contain %q and %q", key.Name, superUserNameKey, superUserPassKey)
 		}
+		if stsErr == nil && !templateUsesDigest(&sts.Spec.Template, ensemble.SuperUserDigest(user, pass)) {
+			return "", "", fmt.Errorf("secret %s differs from the running credential; restore the original Secret", key.Name)
+		}
 		return user, pass, nil
 	}
 	if !apierrors.IsNotFound(err) {
 		return "", "", err
+	}
+
+	if stsErr == nil || zk.Status.RecoveryReplicas != 0 {
+		return "", "", fmt.Errorf("secret %s is missing; restore the original Secret", key.Name)
 	}
 
 	raw := make([]byte, 24)
@@ -414,11 +565,29 @@ func (r *ClusterReconciler) ensureSuperUser(ctx context.Context, zk *v1alpha1.Zo
 	}
 	if err := r.Create(ctx, &secret); err != nil {
 		if apierrors.IsAlreadyExists(err) {
-			return r.ensureSuperUser(ctx, zk)
+			return "", "", err
 		}
 		return "", "", err
 	}
 	return defaultUserName, pass, nil
+}
+
+func templateUsesDigest(template *corev1.PodTemplateSpec, digest string) bool {
+	const prefix = "-Dzookeeper.DigestAuthenticationProvider.superDigest="
+	for _, container := range template.Spec.Containers {
+		if container.Name == build.ZookeeperContainerName {
+			for _, env := range container.Env {
+				if env.Name == "SERVER_JVMFLAGS" {
+					for _, flag := range strings.Fields(env.Value) {
+						if strings.HasPrefix(flag, prefix) {
+							return flag == prefix+digest
+						}
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (r *ClusterReconciler) seed(zk *v1alpha1.ZookeeperCluster, obs *observed) ([]ensemble.Member, error) {
@@ -434,7 +603,7 @@ func (r *ClusterReconciler) seed(zk *v1alpha1.ZookeeperCluster, obs *observed) (
 		current = *obs.sts.Spec.Replicas
 	}
 	if current == 0 {
-		return build.SeedMembers(zk, r.ClusterDomain), nil
+		current = zk.Status.RecoveryReplicas
 	}
 	members := make([]ensemble.Member, 0, current)
 	for ordinal := int32(0); ordinal < current; ordinal++ {
@@ -454,54 +623,24 @@ func member(id int32, zk *v1alpha1.ZookeeperCluster, clusterDomain string) ensem
 	}
 }
 
-func nextMemberID(cfg *ensemble.Config, target int32) int32 {
-	present := make(map[int32]struct{}, len(cfg.Members))
-	for _, m := range cfg.Members {
-		present[m.ID] = struct{}{}
-	}
-	for id := int32(1); id <= target; id++ {
-		if _, ok := present[id]; !ok {
-			return id
-		}
-	}
-	// Should not happen when len(members) < target, but stay deterministic.
-	return target
-}
-
-func removableMemberID(cfg *ensemble.Config, target int32) int32 {
-	var highest int32
-	for _, m := range cfg.Members {
-		if m.ID > target && m.ID > highest {
-			highest = m.ID
-		}
-	}
-	if highest != 0 {
-		return highest
-	}
-	// All ids are within the target range but there are too many (e.g. duplicates).
-	for _, m := range cfg.Members {
-		if m.ID > highest {
-			highest = m.ID
-		}
-	}
-	return highest
-}
-
 func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperCluster, auth string) (*observed, error) {
 	obs := &observed{}
 	var sts appsv1.StatefulSet
-	err := r.Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts)
+	err := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts)
 	if err == nil {
+		if !ownedObject(&sts, zk) {
+			return nil, fmt.Errorf("StatefulSet %s is not controlled by %s", sts.Name, zk.Name)
+		}
 		obs.sts = &sts
 	} else if !apierrors.IsNotFound(err) {
 		return nil, err
 	}
 
-	pods, err := r.pods(ctx, zk)
+	pods, unowned, err := r.pods(ctx, zk, obs.sts)
 	if err != nil {
 		return nil, err
 	}
-	obs.pods = pods
+	obs.pods, obs.unownedPods = pods, unowned
 
 	endpoints := r.endpoints(pods)
 	if len(endpoints) == 0 {
@@ -541,15 +680,23 @@ func (r *ClusterReconciler) dial(ctx context.Context, endpoints []string, auth s
 	return ensemble.Dial(ctx, endpoints, auth, adminPort)
 }
 
-func (r *ClusterReconciler) pods(ctx context.Context, zk *v1alpha1.ZookeeperCluster) ([]corev1.Pod, error) {
+func (r *ClusterReconciler) pods(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet) ([]corev1.Pod, int32, error) {
+	if sts == nil {
+		return nil, 0, nil
+	}
 	var list corev1.PodList
 	selector := labels.SelectorFromSet(build.SelectorLabels(zk))
-	if err := r.List(ctx, &list, client.InNamespace(zk.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
-		return nil, err
+	if err := r.liveReader().List(ctx, &list, client.InNamespace(zk.Namespace), client.MatchingLabelsSelector{Selector: selector}); err != nil {
+		return nil, 0, err
 	}
-	pods := list.Items
+	pods := list.Items[:0]
+	for _, pod := range list.Items {
+		if ownedObject(&pod, sts) {
+			pods = append(pods, pod)
+		}
+	}
 	sortPods(pods)
-	return pods, nil
+	return pods, int32(len(list.Items) - len(pods)), nil
 }
 
 func (r *ClusterReconciler) endpoints(pods []corev1.Pod) []string {
@@ -571,7 +718,7 @@ func (r *ClusterReconciler) endpoints(pods []corev1.Pod) []string {
 	// attempt fail, which is exactly the window a scale-up operates in.
 	for _, pod := range pods {
 		if pod.Status.PodIP != "" {
-			add(fmt.Sprintf("%s:%d", pod.Status.PodIP, v1alpha1.DefaultClientPort))
+			add(net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(v1alpha1.DefaultClientPort))))
 		}
 	}
 	return out
@@ -600,6 +747,7 @@ func startOperation(op v1alpha1.OperationStatus, typ v1alpha1.OperationType, pha
 	if op.Type != typ || op.Phase == v1alpha1.OperationPhaseCompleted || op.Phase == v1alpha1.OperationPhaseFailed || op.Phase == v1alpha1.OperationPhaseNone {
 		op.StartedAt = &now
 		op.CompletedAt = nil
+		op.Progress, op.PlanHash = "", ""
 	}
 	op.Type = typ
 	op.Phase = phase
@@ -644,6 +792,7 @@ func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).
 		Owns(&corev1.ConfigMap{}).
+		Owns(&corev1.Secret{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
 		Watches(&corev1.Pod{},
 			handler.EnqueueRequestsFromMapFunc(r.mapPod),

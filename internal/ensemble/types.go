@@ -42,14 +42,18 @@ type MemberStatus struct {
 	Role      string
 	Reachable bool
 	Synced    bool
+	Voting    *bool
+	LeaderID  int32
+	Epoch     int64
 }
 
 // PodRef identifies a ZooKeeper pod.
 type PodRef struct {
-	ID      int32
-	Name    string
-	IP      string
-	Ordinal int32
+	ID        int32
+	Name      string
+	IP        string
+	Ordinal   int32
+	AdminPort *int32
 }
 
 // Client is the operator's view of the ensemble. Implementations must be safe for a
@@ -59,6 +63,7 @@ type Client interface {
 	Status(ctx context.Context, pods []PodRef) ([]MemberStatus, error)
 	AddMember(ctx context.Context, member Member, version int64) error
 	RemoveMember(ctx context.Context, id int32, version int64) error
+	ConfirmConfig(ctx context.Context, version int64) error
 	Close() error
 }
 

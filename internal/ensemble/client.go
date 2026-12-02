@@ -5,6 +5,7 @@ import (
 	"crypto/sha1" //nolint:gosec // ZooKeeper digest authentication requires SHA-1.
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -97,6 +98,7 @@ func (c *ZKClient) Config(ctx context.Context) (*Config, error) {
 // ParseConfig parses the content of /zookeeper/config.
 func ParseConfig(raw string) (*Config, error) {
 	cfg := &Config{Raw: raw}
+	seenVersion := false
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -108,12 +110,11 @@ func ParseConfig(raw string) (*Config, error) {
 		}
 		switch {
 		case key == "version":
-			// The config version is hexadecimal. Fall back to decimal for hand-written files.
-			if v, err := strconv.ParseInt(value, 16, 64); err == nil {
-				cfg.Version = v
-			} else if v, err := strconv.ParseInt(value, 10, 64); err == nil {
-				cfg.Version = v
+			version, err := strconv.ParseUint(value, 16, 63)
+			if err != nil || seenVersion {
+				return nil, fmt.Errorf("invalid ZooKeeper configuration version %q", value)
 			}
+			cfg.Version, seenVersion = int64(version), true
 		case strings.HasPrefix(key, "server."):
 			member, err := parseMember(key, value)
 			if err != nil {
@@ -122,7 +123,7 @@ func ParseConfig(raw string) (*Config, error) {
 			cfg.Members = append(cfg.Members, member)
 		}
 	}
-	if len(cfg.Members) == 0 {
+	if len(cfg.Members) == 0 || !seenVersion {
 		return nil, ErrNoDynamicConfig
 	}
 	sort.Slice(cfg.Members, func(i, j int) bool { return cfg.Members[i].ID < cfg.Members[j].ID })
@@ -152,6 +153,9 @@ func parseMember(key, value string) (Member, error) {
 		member.Role = parts[3]
 	}
 	if clientPortText != "" {
+		if _, p, err := net.SplitHostPort(clientPortText); err == nil {
+			clientPortText = p
+		}
 		if p, err := strconv.ParseInt(clientPortText, 10, 32); err == nil {
 			member.ClientPort = int32(p)
 		}
@@ -159,19 +163,14 @@ func parseMember(key, value string) (Member, error) {
 	return member, nil
 }
 
-// Status reads each pod's AdminServer /commands/srvr endpoint. The operator never relies
-// on 4lw for control-plane decisions; the AdminServer is a structured HTTP interface.
+// Status uses the local Zab phase and leader identity rather than inferring
+// synchronization from a Pod readiness probe or the server role alone.
 func (c *ZKClient) Status(ctx context.Context, pods []PodRef) ([]MemberStatus, error) {
 	statuses := make([]MemberStatus, 0, len(pods))
 	for _, pod := range pods {
 		status := MemberStatus{ID: pod.ID, PodName: pod.Name, PodIP: pod.IP}
 		if pod.IP != "" {
-			mode, err := c.adminMode(ctx, pod.IP)
-			if err == nil {
-				status.Reachable = true
-				status.Role = mode
-				status.Synced = mode == "leader" || mode == "follower" || mode == "observer"
-			} else {
+			if err := c.memberStatus(ctx, pod, &status); err != nil {
 				log.FromContext(ctx).Info("admin probe failed", "pod", pod.Name, "ip", pod.IP, "error", err.Error())
 			}
 		}
@@ -180,55 +179,77 @@ func (c *ZKClient) Status(ctx context.Context, pods []PodRef) ([]MemberStatus, e
 	return statuses, nil
 }
 
-func (c *ZKClient) adminMode(ctx context.Context, ip string) (string, error) {
-	if c.adminPort <= 0 {
-		return c.fourLetterMode(ctx, ip)
+func (c *ZKClient) memberStatus(ctx context.Context, pod PodRef, status *MemberStatus) error {
+	port := c.adminPort
+	if pod.AdminPort != nil {
+		port = *pod.AdminPort
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://%s:%d/commands/srvr", ip, c.adminPort), nil)
+	if port <= 0 {
+		mode, epoch, err := c.fourLetterMode(ctx, pod.IP)
+		status.Reachable = err == nil
+		status.Role, status.Epoch = mode, epoch
+		status.Synced = err == nil && (mode == "leader" || mode == "follower")
+		return err
+	}
+	var zab struct {
+		ID     int32  `json:"myid"`
+		Leader bool   `json:"is_leader"`
+		Phase  string `json:"zabstate"`
+		Epoch  int64  `json:"zab_epoch"`
+		Voting *bool  `json:"voting"`
+	}
+	if err := c.adminCommand(ctx, pod.IP, port, "zabstate", &zab); err != nil {
+		return err
+	}
+	if zab.ID != pod.ID || zab.Phase != "broadcast" || zab.Voting == nil {
+		return fmt.Errorf("member %d is not in Zab broadcast (myid=%d, phase=%q)", pod.ID, zab.ID, zab.Phase)
+	}
+	var leader struct {
+		ID int32 `json:"leader_id"`
+	}
+	if err := c.adminCommand(ctx, pod.IP, port, "leader", &leader); err != nil {
+		return err
+	}
+	if leader.ID <= 0 || zab.Leader != (leader.ID == zab.ID) {
+		return fmt.Errorf("member %d has no consistent leader identity", pod.ID)
+	}
+	status.Role = "follower"
+	if zab.Leader {
+		status.Role = "leader"
+	}
+	status.Reachable, status.Synced = true, true
+	status.Voting, status.LeaderID, status.Epoch = zab.Voting, leader.ID, zab.Epoch
+	return nil
+}
+
+func (c *ZKClient) adminCommand(ctx context.Context, ip string, port int32, command string, out any) error {
+	host := net.JoinHostPort(ip, strconv.Itoa(int(port)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+host+"/commands/"+command, nil)
 	if err != nil {
-		return "", err
+		return err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("admin server returned %s", resp.Status)
+		return fmt.Errorf("admin server returned %s", resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	// ZooKeeper 3.6+ AdminServer returns JSON by default. Older 4lw-style text is
-	// still accepted as a fallback for hardened or custom images.
-	var payload struct {
-		ServerStats struct {
-			ServerState string `json:"server_state"`
-		} `json:"server_stats"`
-	}
-	if err := json.Unmarshal(body, &payload); err == nil && payload.ServerStats.ServerState != "" {
-		return strings.ToLower(payload.ServerStats.ServerState), nil
-	}
-	for _, line := range strings.Split(string(body), "\n") {
-		if mode, ok := strings.CutPrefix(strings.TrimSpace(line), "Mode:"); ok {
-			return strings.ToLower(strings.TrimSpace(mode)), nil
-		}
-	}
-	return "", fmt.Errorf("no server_state in admin response")
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
 // fourLetterMode is the fallback when the AdminServer is disabled. The operator
 // whitelists "srvr" by default; if a user removes it, role detection fails closed.
-func (c *ZKClient) fourLetterMode(ctx context.Context, ip string) (string, error) {
+func (c *ZKClient) fourLetterMode(ctx context.Context, ip string) (string, int64, error) {
 	dialer := net.Dialer{Timeout: adminTimeout}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(ip, "2181"))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	defer conn.Close()
 	if _, err := conn.Write([]byte("srvr\n")); err != nil {
-		return "", err
+		return "", 0, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetReadDeadline(deadline)
@@ -237,14 +258,27 @@ func (c *ZKClient) fourLetterMode(ctx context.Context, ip string) (string, error
 	}
 	body, err := io.ReadAll(io.LimitReader(conn, 1<<20))
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
+	var mode string
+	var epoch int64
+	var epochSeen bool
 	for _, line := range strings.Split(string(body), "\n") {
-		if mode, ok := strings.CutPrefix(strings.TrimSpace(line), "Mode:"); ok {
-			return strings.ToLower(strings.TrimSpace(mode)), nil
+		line = strings.TrimSpace(line)
+		if value, ok := strings.CutPrefix(line, "Mode:"); ok {
+			mode = strings.ToLower(strings.TrimSpace(value))
+		}
+		if value, ok := strings.CutPrefix(line, "Zxid:"); ok {
+			zxid, err := strconv.ParseUint(strings.TrimPrefix(strings.TrimSpace(value), "0x"), 16, 64)
+			if err == nil {
+				epoch, epochSeen = int64(zxid>>32), true
+			}
 		}
 	}
-	return "", fmt.Errorf("no Mode in 4lw response")
+	if !epochSeen || mode == "" {
+		return "", 0, fmt.Errorf("no Mode or Zxid in 4lw response")
+	}
+	return mode, epoch, nil
 }
 
 // AddMember adds exactly one voting member using the configuration version as a CAS token.
@@ -258,7 +292,41 @@ func (c *ZKClient) RemoveMember(ctx context.Context, id int32, version int64) er
 	return c.reconfig(ctx, nil, []string{strconv.FormatInt(int64(id), 10)}, version)
 }
 
+// ConfirmConfig requires an actual quorum write before a removed process can be stopped.
+func (c *ZKClient) ConfirmConfig(ctx context.Context, version int64) error {
+	const checkpoint = "/.zookeeper-operator-membership"
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		data := []byte(strconv.FormatInt(version, 16))
+		_, err := c.conn.Create(checkpoint, data, 0, zk.AuthACL(zk.PermAll))
+		if errors.Is(err, zk.ErrNodeExists) {
+			_, err = c.conn.Set(checkpoint, data, -1)
+		}
+		done <- err
+	}()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		if err != nil {
+			return err
+		}
+	}
+	cfg, err := c.Config(ctx)
+	if err != nil {
+		return err
+	}
+	if cfg.Version != version {
+		return fmt.Errorf("%w: confirmed version %x, observed %x", ErrConflict, version, cfg.Version)
+	}
+	return nil
+}
+
 func (c *ZKClient) reconfig(ctx context.Context, joining, leaving []string, version int64) error {
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
 	type result struct{ err error }
 	done := make(chan result, 1)
 	go func() {
@@ -272,7 +340,7 @@ func (c *ZKClient) reconfig(ctx context.Context, joining, leaving []string, vers
 		if res.err == nil {
 			return nil
 		}
-		if strings.Contains(strings.ToLower(res.err.Error()), "version") {
+		if errors.Is(res.err, zk.ErrBadVersion) {
 			return fmt.Errorf("%w: %v", ErrConflict, res.err)
 		}
 		return res.err
@@ -280,6 +348,8 @@ func (c *ZKClient) reconfig(ctx context.Context, joining, leaving []string, vers
 }
 
 func (c *ZKClient) get(ctx context.Context, path string) ([]byte, *zk.Stat, error) {
+	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
+	defer cancel()
 	type result struct {
 		data []byte
 		stat *zk.Stat

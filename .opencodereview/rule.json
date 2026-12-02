@@ -1,0 +1,47 @@
+{
+  "rules": [
+    {
+      "path": "**/*_test.go",
+      "rule": ".opencodereview/rules/test.md",
+      "merge_system_rule": true
+    },
+    {
+      "path": "api/v1alpha1/**",
+      "rule": ".opencodereview/rules/api.md",
+      "merge_system_rule": true
+    },
+    {
+      "path": "internal/controller/**",
+      "rule": ".opencodereview/rules/controller.md",
+      "merge_system_rule": true
+    },
+    {
+      "path": "internal/build/**",
+      "rule": ".opencodereview/rules/build.md",
+      "merge_system_rule": true
+    },
+    {
+      "path": "internal/ensemble/**",
+      "rule": ".opencodereview/rules/ensemble.md",
+      "merge_system_rule": true
+    },
+    {
+      "path": "config/**",
+      "rule": ".opencodereview/rules/manifests.md",
+      "merge_system_rule": true
+    },
+    {
+      "path": "**/*.go",
+      "rule": ".opencodereview/rules/go.md",
+      "merge_system_rule": true
+    }
+  ],
+  "include": [
+    "**/*_test.go"
+  ],
+  "exclude": [
+    "bin/**",
+    ".opencodereview/**",
+    "api/v1alpha1/zz_generated.deepcopy.go"
+  ]
+}
