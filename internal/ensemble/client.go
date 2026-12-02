@@ -99,6 +99,7 @@ func (c *ZKClient) Config(ctx context.Context) (*Config, error) {
 func ParseConfig(raw string) (*Config, error) {
 	cfg := &Config{Raw: raw}
 	seenVersion := false
+	seenIDs := map[int32]struct{}{}
 	for _, line := range strings.Split(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -120,6 +121,10 @@ func ParseConfig(raw string) (*Config, error) {
 			if err != nil {
 				return nil, err
 			}
+			if _, duplicate := seenIDs[member.ID]; duplicate {
+				return nil, fmt.Errorf("duplicate ZooKeeper member id %d", member.ID)
+			}
+			seenIDs[member.ID] = struct{}{}
 			cfg.Members = append(cfg.Members, member)
 		}
 	}
@@ -133,32 +138,46 @@ func ParseConfig(raw string) (*Config, error) {
 func parseMember(key, value string) (Member, error) {
 	idText := strings.TrimPrefix(key, "server.")
 	id, err := strconv.ParseInt(idText, 10, 32)
-	if err != nil {
-		return Member{}, fmt.Errorf("invalid server id %q: %w", idText, err)
+	if err != nil || id <= 0 {
+		return Member{}, fmt.Errorf("invalid server id %q", idText)
 	}
 
 	address, clientPortText, _ := strings.Cut(value, ";")
 	parts := strings.Split(address, ":")
-	if len(parts) < 3 {
+	if len(parts) < 3 || len(parts) > 4 || parts[0] == "" {
 		return Member{}, fmt.Errorf("invalid server address %q", value)
 	}
-	member := Member{ID: int32(id), Host: parts[0], Role: "participant"}
-	if q, err := strconv.ParseInt(parts[1], 10, 32); err == nil {
-		member.QuorumPort = int32(q)
+	parsePort := func(text string) (int32, error) {
+		p, err := strconv.ParseInt(text, 10, 32)
+		if err != nil || p <= 0 || p > 65535 {
+			return 0, fmt.Errorf("invalid port %q", text)
+		}
+		return int32(p), nil
 	}
-	if e, err := strconv.ParseInt(parts[2], 10, 32); err == nil {
-		member.ElectionPort = int32(e)
+	quorumPort, err := parsePort(parts[1])
+	if err != nil {
+		return Member{}, fmt.Errorf("server %d: %w", id, err)
 	}
-	if len(parts) >= 4 && parts[3] != "" {
+	electionPort, err := parsePort(parts[2])
+	if err != nil {
+		return Member{}, fmt.Errorf("server %d: %w", id, err)
+	}
+	member := Member{ID: int32(id), Host: parts[0], Role: "participant", QuorumPort: quorumPort, ElectionPort: electionPort}
+	if len(parts) == 4 && parts[3] != "" {
+		if parts[3] != "participant" && parts[3] != "observer" {
+			return Member{}, fmt.Errorf("server %d: invalid role %q", id, parts[3])
+		}
 		member.Role = parts[3]
 	}
 	if clientPortText != "" {
-		if _, p, err := net.SplitHostPort(clientPortText); err == nil {
-			clientPortText = p
+		if _, port, err := net.SplitHostPort(clientPortText); err == nil {
+			clientPortText = port
 		}
-		if p, err := strconv.ParseInt(clientPortText, 10, 32); err == nil {
-			member.ClientPort = int32(p)
+		port, err := parsePort(clientPortText)
+		if err != nil {
+			return Member{}, fmt.Errorf("server %d: %w", id, err)
 		}
+		member.ClientPort = port
 	}
 	return member, nil
 }

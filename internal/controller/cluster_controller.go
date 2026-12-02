@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -152,8 +153,17 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 			return r.fail(ctx, zk, obs, err)
 		}
 	}
+	deferredMembership := false
 	if plan.kind == actionSaveJoin && !usesPinnedConfig(&obs.sts.Spec.Template) {
 		plan.kind = actionNone
+		deferredMembership = true
+	}
+	// Do not start a membership change while a rollout is still in progress;
+	// let the rollout finish and process the new target on a later reconcile.
+	if isMembershipAction(plan.kind) && upgradeOperationActive(zk.Status.Operation) {
+		plan.kind = actionNone
+		plan.stsReplicas = statefulReplicas(obs.sts)
+		deferredMembership = true
 	}
 	if obs.sts == nil && zk.Spec.Operation.Stopped {
 		op := completedOperation(currentOperation(zk), "cluster is stopped")
@@ -183,13 +193,19 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		return ctrl.Result{}, err
 	}
 
+	floorDesired := zk.Spec.Replicas
+	if deferredMembership {
+		// The membership change is deferred; keep the disruption budget at the
+		// stable floor so an in-flight rollout can still evict pods.
+		floorDesired = statefulReplicas(obs.sts)
+	}
 	res, err := build.Build(build.BuildInput{
 		Cluster:         zk,
 		Seed:            seed,
 		ClusterDomain:   r.ClusterDomain,
 		SuperUserDigest: digest,
 		Replicas:        plan.stsReplicas,
-		DisruptionFloor: disruptionFloor(zk, obs),
+		DisruptionFloor: disruptionFloor(zk, obs, floorDesired),
 	})
 	if err != nil {
 		r.Recorder.Event(zk, corev1.EventTypeWarning, "InvalidConfiguration", err.Error())
@@ -207,8 +223,12 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	if obs.sts != nil {
 		var legacy corev1.ConfigMap
 		if err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &legacy); err == nil && ownedObject(&legacy, zk) {
-			res.ConfigMap.Data["zoo.cfg"] = legacy.Data["zoo.cfg"]
-			res.ConfigMap.Data["logback.xml"] = legacy.Data["logback.xml"]
+			if zooCfg := legacy.Data["zoo.cfg"]; zooCfg != "" {
+				res.ConfigMap.Data["zoo.cfg"] = zooCfg
+			}
+			if logback := legacy.Data["logback.xml"]; logback != "" {
+				res.ConfigMap.Data["logback.xml"] = logback
+			}
 		}
 	}
 	if obs.sts != nil && (plan.kind != actionNone || zk.Spec.Operation.Stopped) {
@@ -231,6 +251,11 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	}
 	if plan.kind == actionShrink {
 		if err := obs.client.ConfirmConfig(ctx, obs.config.Version); err != nil {
+			if retryableEnsembleError(err) {
+				op := startOperation(currentOperation(zk), v1alpha1.OperationTypeScaleDown, v1alpha1.OperationPhaseReconfiguring,
+					"waiting for the removed configuration to be confirmed")
+				return ctrl.Result{RequeueAfter: requeueFast}, r.updateStatus(ctx, zk, obs, res, op)
+			}
 			return r.fail(ctx, zk, obs, fmt.Errorf("waiting for removed member configuration to commit: %w", err))
 		}
 	}
@@ -251,7 +276,9 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 
 	if plan.kind == actionNone && !zk.Spec.Operation.Stopped && obs.sts != nil &&
 		obs.config != nil && statefulReplicas(obs.sts) == plan.stsReplicas &&
-		(int32(len(obs.config.Members)) == zk.Spec.Replicas || !usesPinnedConfig(&obs.sts.Spec.Template)) && needsRollout(obs, res.StatefulSet) {
+		int32(len(obs.config.Members)) == statefulReplicas(obs.sts) &&
+		!membershipOperationActive(zk.Status.Operation) &&
+		needsRollout(obs, res.StatefulSet) {
 		plan.kind = actionRollout
 	}
 
@@ -278,6 +305,11 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 			fmt.Sprintf("adding member %d (%s)", plan.member.ID, plan.member.Host))
 		logger.Info("adding ZooKeeper member", "id", plan.member.ID, "host", plan.member.Host)
 		if err := obs.client.AddMember(ctx, plan.member, obs.config.Version); err != nil {
+			if retryableEnsembleError(err) {
+				op.Message = "configuration changed while adding member; re-observing"
+				result.RequeueAfter = requeueFast
+				break
+			}
 			r.Recorder.Eventf(zk, corev1.EventTypeWarning, "ReconfigFailed", "add member %d: %v", plan.member.ID, err)
 			return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("adding member %d: %w", plan.member.ID, err))
 		}
@@ -297,6 +329,11 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 			fmt.Sprintf("removing member %d", plan.removeID))
 		logger.Info("removing ZooKeeper member", "id", plan.removeID)
 		if err := obs.client.RemoveMember(ctx, plan.removeID, obs.config.Version); err != nil {
+			if retryableEnsembleError(err) {
+				op.Message = "configuration changed while removing member; re-observing"
+				result.RequeueAfter = requeueFast
+				break
+			}
 			r.Recorder.Eventf(zk, corev1.EventTypeWarning, "ReconfigFailed", "remove member %d: %v", plan.removeID, err)
 			return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("removing member %d: %w", plan.removeID, err))
 		}
@@ -390,14 +427,18 @@ func (r *ClusterReconciler) checkpoint(ctx context.Context, zk *v1alpha1.Zookeep
 
 func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet, res *build.Resources) error {
 	var config corev1.ConfigMap
-	if err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &config); err != nil {
+	err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &config)
+	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
-	if !ownedObject(&config, zk) {
-		return fmt.Errorf("ConfigMap %s is not controlled by %s", config.Name, zk.Name)
+	if err == nil {
+		if !ownedObject(&config, zk) {
+			return fmt.Errorf("ConfigMap %s is not controlled by %s", config.Name, zk.Name)
+		}
+		res.ConfigMap.Data["zoo.cfg"] = config.Data["zoo.cfg"]
+		res.ConfigMap.Data["logback.xml"] = config.Data["logback.xml"]
 	}
-	res.ConfigMap.Data["zoo.cfg"] = config.Data["zoo.cfg"]
-	res.ConfigMap.Data["logback.xml"] = config.Data["logback.xml"]
+	// When the ConfigMap is missing, apply recreates it from the desired render.
 	res.StatefulSet.Spec.Template = *sts.Spec.Template.DeepCopy()
 	res.ConfigHash = res.StatefulSet.Spec.Template.Annotations[build.ConfigHashAnnotation]
 	res.StaticConfig = nil
@@ -574,36 +615,44 @@ func (r *ClusterReconciler) ensureSuperUser(ctx context.Context, zk *v1alpha1.Zo
 
 func templateUsesDigest(template *corev1.PodTemplateSpec, digest string) bool {
 	const prefix = "-Dzookeeper.DigestAuthenticationProvider.superDigest="
+	found := false
 	for _, container := range template.Spec.Containers {
-		if container.Name == build.ZookeeperContainerName {
-			for _, env := range container.Env {
-				if env.Name == "SERVER_JVMFLAGS" {
-					for _, flag := range strings.Fields(env.Value) {
-						if strings.HasPrefix(flag, prefix) {
-							return flag == prefix+digest
-						}
-					}
+		if container.Name != build.ZookeeperContainerName {
+			continue
+		}
+		for _, env := range container.Env {
+			if env.Name != "SERVER_JVMFLAGS" {
+				continue
+			}
+			for _, flag := range strings.Fields(env.Value) {
+				if !strings.HasPrefix(flag, prefix) {
+					continue
 				}
+				if flag != prefix+digest {
+					return false
+				}
+				found = true
 			}
 		}
 	}
-	return false
+	return found
 }
 
 func (r *ClusterReconciler) seed(zk *v1alpha1.ZookeeperCluster, obs *observed) ([]ensemble.Member, error) {
 	if obs.config != nil {
 		return build.SeedFromConfig(obs.config), nil
 	}
-	// No ensemble yet. Seed with the pods that exist, or with the full spec on first create.
-	if obs.sts == nil {
+	// No ensemble yet. Prefer the recorded recovery membership, then the pods
+	// that exist, and only fall back to the full spec on first create.
+	current := zk.Status.RecoveryReplicas
+	if obs.sts != nil {
+		current = statefulReplicas(obs.sts)
+		if current == 0 {
+			current = zk.Status.RecoveryReplicas
+		}
+	}
+	if obs.sts == nil && current == 0 {
 		return build.SeedMembers(zk, r.ClusterDomain), nil
-	}
-	current := int32(0)
-	if obs.sts.Spec.Replicas != nil {
-		current = *obs.sts.Spec.Replicas
-	}
-	if current == 0 {
-		current = zk.Status.RecoveryReplicas
 	}
 	members := make([]ensemble.Member, 0, current)
 	for ordinal := int32(0); ordinal < current; ordinal++ {
@@ -783,6 +832,13 @@ func settleOperation(op v1alpha1.OperationStatus) v1alpha1.OperationStatus {
 
 func upgradeApproved(zk *v1alpha1.ZookeeperCluster, hash string) bool {
 	return zk.Annotations[build.ApproveUpgradeAnnotation] == hash
+}
+
+// retryableEnsembleError reports transient ensemble conditions that should be
+// re-observed instead of being recorded as a failed operation. A timed-out
+// write may already have committed, so the next observation is authoritative.
+func retryableEnsembleError(err error) bool {
+	return errors.Is(err, ensemble.ErrConflict) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // SetupWithManager registers the controller and its watches.

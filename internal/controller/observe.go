@@ -184,12 +184,12 @@ func leaderPod(obs *observed) string {
 	return leader
 }
 
-func disruptionFloor(zk *v1alpha1.ZookeeperCluster, obs *observed) int32 {
+func disruptionFloor(zk *v1alpha1.ZookeeperCluster, obs *observed, desired int32) int32 {
 	if obs.sts == nil {
 		return v1alpha1.Quorum(zk.Spec.Replicas)
 	}
 	current := statefulReplicas(obs.sts)
-	if obs.config == nil || current != zk.Spec.Replicas || votingSize(obs.config) != current || hasExcessPods(obs, current) {
+	if obs.config == nil || current != desired || votingSize(obs.config) != current || hasExcessPods(obs, current) {
 		// Until convergence, do not let voluntary disruptions consume votes
 		// required for the pending membership or workload transition.
 		return max(current, int32(len(obs.pods)), v1alpha1.Quorum(votingSize(obs.config))) + obs.unownedPods

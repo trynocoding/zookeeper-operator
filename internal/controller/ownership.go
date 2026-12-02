@@ -84,10 +84,19 @@ func (r *ClusterReconciler) checkBootstrapPVCs(ctx context.Context, zk *v1alpha1
 	}); err != nil {
 		return err
 	}
-	if len(claims.Items) > 0 {
-		return fmt.Errorf("existing PVC %s requires explicit recovery before creating a StatefulSet", claims.Items[0].Name)
+	for i := range claims.Items {
+		claim := &claims.Items[i]
+		if zk.Status.RecoveryReplicas != 0 && pvcBelongsTo(zk, claim) {
+			// A trusted recovery record authorizes reusing this cluster's volumes.
+			continue
+		}
+		return fmt.Errorf("existing PVC %s requires explicit recovery before creating a StatefulSet", claim.Name)
 	}
-	for ordinal := int32(0); ordinal < zk.Spec.Replicas; ordinal++ {
+	limit := zk.Spec.Replicas
+	if zk.Status.RecoveryReplicas > limit {
+		limit = zk.Status.RecoveryReplicas
+	}
+	for ordinal := int32(0); ordinal < limit; ordinal++ {
 		for _, name := range []string{build.DataVolumeName, build.TransactionLogVolumeName} {
 			if name == build.TransactionLogVolumeName && zk.Spec.Storage.TransactionLog == nil {
 				continue
@@ -95,6 +104,9 @@ func (r *ClusterReconciler) checkBootstrapPVCs(ctx context.Context, zk *v1alpha1
 			key := client.ObjectKey{Namespace: zk.Namespace, Name: name + "-" + build.PodName(zk, ordinal)}
 			var claim corev1.PersistentVolumeClaim
 			if err := r.liveReader().Get(ctx, key, &claim); err == nil {
+				if zk.Status.RecoveryReplicas != 0 && pvcBelongsTo(zk, &claim) {
+					continue
+				}
 				return fmt.Errorf("existing PVC %s requires explicit recovery before creating a StatefulSet", claim.Name)
 			} else if !apierrors.IsNotFound(err) {
 				return err

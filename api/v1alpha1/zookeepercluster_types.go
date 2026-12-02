@@ -108,6 +108,7 @@ type MetricsSpec struct {
 // +kubebuilder:validation:XValidation:rule="!(has(self.adminServer) && has(self.adminServer.enabled) && self.adminServer.enabled && has(self.adminServer.port)) || !(self.adminServer.port in [2181, 2888, 3888])",message="enabled AdminServer port conflicts with a ZooKeeper port"
 // +kubebuilder:validation:XValidation:rule="!(has(self.metrics) && has(self.metrics.enabled) && self.metrics.enabled && has(self.metrics.port)) || !(self.metrics.port in [2181, 2888, 3888])",message="enabled metrics port conflicts with a ZooKeeper port"
 // +kubebuilder:validation:XValidation:rule="!(has(self.adminServer) && has(self.adminServer.enabled) && self.adminServer.enabled && has(self.adminServer.port)) || !(has(self.metrics) && has(self.metrics.enabled) && self.metrics.enabled && has(self.metrics.port)) || self.adminServer.port != self.metrics.port",message="AdminServer and metrics must use different ports"
+// +kubebuilder:validation:XValidation:rule="!has(self.fourLetterWordWhitelist) || self.fourLetterWordWhitelist.all(w, w.matches('^[a-z]+$'))",message="fourLetterWordWhitelist entries must be lowercase 4lw command names"
 type ConfigSpec struct {
 	// TickTime is the basic time unit in milliseconds.
 	// +kubebuilder:validation:Minimum=1
@@ -163,7 +164,7 @@ type ConfigSpec struct {
 
 	// Extra contains additional zoo.cfg keys. The operator validates ZooKeeper properties syntax.
 	// +kubebuilder:validation:MaxProperties=128
-	// +kubebuilder:validation:XValidation:rule="self.all(k, !(k.lowerAscii() in ['datadir','datalogdir','clientport','dynamicconfigfile','standaloneenabled','reconfigenabled','admin.enableserver','admin.serverport','metricsprovider.classname','metricsprovider.httpport','metricsprovider.exportjvminfo','4lw.commands.whitelist','ticktime','initlimit','synclimit','maxclientcnxns','globaloutstandinglimit','snapcount','preallocsize','autopurge.snapretaincount','autopurge.purgeinterval','quorumlistenonallips','servercnxnfactory','secureclientport','portunification']) && !k.lowerAscii().startsWith('server.') && !k.lowerAscii().startsWith('group.') && !k.lowerAscii().startsWith('weight.'))",message="config.extra contains an operator-owned ZooKeeper key"
+	// +kubebuilder:validation:XValidation:rule="self.all(k, !(k.lowerAscii() in ['datadir','datalogdir','clientport','dynamicconfigfile','standaloneenabled','reconfigenabled','admin.enableserver','admin.serverport','metricsprovider.classname','metricsprovider.httpport','metricsprovider.exportjvminfo','4lw.commands.whitelist','ticktime','initlimit','synclimit','maxclientcnxns','globaloutstandinglimit','snapcount','preallocsize','autopurge.snapretaincount','autopurge.purgeinterval','quorumlistenonallips','servercnxnfactory','secureclientport','portunification','skipacl','digestauthenticationprovider.superdigest']) && !k.lowerAscii().startsWith('server.') && !k.lowerAscii().startsWith('group.') && !k.lowerAscii().startsWith('weight.'))",message="config.extra contains an operator-owned ZooKeeper key"
 	Extra map[string]string `json:"extra,omitempty"`
 }
 
@@ -211,6 +212,7 @@ type StorageSpec struct {
 }
 
 // JVMSpec controls the ZooKeeper JVM.
+// +kubebuilder:validation:XValidation:rule="!has(self.extraOptions) || self.extraOptions.all(o, !o.startsWith('-Dzookeeper.skipACL') && !o.startsWith('-Dzookeeper.DigestAuthenticationProvider.superDigest='))",message="jvm.extraOptions must not override operator-managed security properties"
 type JVMSpec struct {
 	// HeapSize is the Java heap size (for example "1Gi"). If unset, the operator uses
 	// roughly 70% of the container memory limit, or 1Gi when no limit is set.
@@ -330,7 +332,7 @@ type ServiceConfig struct {
 	// Annotations are added to the Service.
 	Annotations map[string]string `json:"annotations,omitempty"`
 
-	// Type is the Service type for client/admin services.
+	// Type is the Service type. The AdminServer Service always uses ClusterIP.
 	// +kubebuilder:validation:Enum=ClusterIP;NodePort;LoadBalancer
 	// +kubebuilder:default=ClusterIP
 	Type corev1.ServiceType `json:"type,omitempty"`

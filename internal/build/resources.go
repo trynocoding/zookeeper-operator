@@ -46,6 +46,9 @@ type BuildInput struct {
 // clock or global state is consulted.
 func Build(in BuildInput) (*Resources, error) {
 	c := in.Cluster
+	if err := validateJVMOptions(c.Spec.JVM.ExtraOptions); err != nil {
+		return nil, err
+	}
 	zooCfg, err := RenderZooCfg(c)
 	if err != nil {
 		return nil, err
@@ -135,10 +138,8 @@ func clientService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 }
 
 func adminService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
-	serviceType := c.Spec.Services.Admin.Type
-	if serviceType == "" {
-		serviceType = corev1.ServiceTypeClusterIP
-	}
+	// The AdminServer stays cluster-internal regardless of stored specs created
+	// before the CRD started enforcing ClusterIP.
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        AdminServiceName(c),
@@ -147,7 +148,7 @@ func adminService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 			Annotations: c.Spec.Services.Admin.Annotations,
 		},
 		Spec: corev1.ServiceSpec{
-			Type:     serviceType,
+			Type:     corev1.ServiceTypeClusterIP,
 			Selector: SelectorLabels(c),
 			Ports: []corev1.ServicePort{
 				{Name: "admin", Port: c.Spec.Config.AdminServer.Port, TargetPort: intstr.FromString("admin")},

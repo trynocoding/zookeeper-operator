@@ -108,7 +108,7 @@ spec:
                     type: object
                     x-kubernetes-validations:
                     - message: config.extra contains an operator-owned ZooKeeper key
-                      rule: self.all(k, !(k.lowerAscii() in ['datadir','datalogdir','clientport','dynamicconfigfile','standaloneenabled','reconfigenabled','admin.enableserver','admin.serverport','metricsprovider.classname','metricsprovider.httpport','metricsprovider.exportjvminfo','4lw.commands.whitelist','ticktime','initlimit','synclimit','maxclientcnxns','globaloutstandinglimit','snapcount','preallocsize','autopurge.snapretaincount','autopurge.purgeinterval','quorumlistenonallips','servercnxnfactory','secureclientport','portunification'])
+                      rule: self.all(k, !(k.lowerAscii() in ['datadir','datalogdir','clientport','dynamicconfigfile','standaloneenabled','reconfigenabled','admin.enableserver','admin.serverport','metricsprovider.classname','metricsprovider.httpport','metricsprovider.exportjvminfo','4lw.commands.whitelist','ticktime','initlimit','synclimit','maxclientcnxns','globaloutstandinglimit','snapcount','preallocsize','autopurge.snapretaincount','autopurge.purgeinterval','quorumlistenonallips','servercnxnfactory','secureclientport','portunification','skipacl','digestauthenticationprovider.superdigest'])
                         && !k.lowerAscii().startsWith('server.') && !k.lowerAscii().startsWith('group.')
                         && !k.lowerAscii().startsWith('weight.'))
                   fourLetterWordWhitelist:
@@ -202,6 +202,10 @@ spec:
                     && self.adminServer.enabled && has(self.adminServer.port)) ||
                     !(has(self.metrics) && has(self.metrics.enabled) && self.metrics.enabled
                     && has(self.metrics.port)) || self.adminServer.port != self.metrics.port'
+                - message: fourLetterWordWhitelist entries must be lowercase 4lw command
+                    names
+                  rule: '!has(self.fourLetterWordWhitelist) || self.fourLetterWordWhitelist.all(w,
+                    w.matches(''^[a-z]+$''))'
               discovery:
                 default: {}
                 description: Discovery controls the generated discovery ConfigMap.
@@ -264,6 +268,11 @@ spec:
                     pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                     x-kubernetes-int-or-string: true
                 type: object
+                x-kubernetes-validations:
+                - message: jvm.extraOptions must not override operator-managed security
+                    properties
+                  rule: '!has(self.extraOptions) || self.extraOptions.all(o, !o.startsWith(''-Dzookeeper.skipACL'')
+                    && !o.startsWith(''-Dzookeeper.DigestAuthenticationProvider.superDigest=''))'
               observability:
                 default: {}
                 description: Observability controls metrics and logging.
@@ -1583,7 +1592,8 @@ spec:
                         type: object
                       type:
                         default: ClusterIP
-                        description: Type is the Service type for client/admin services.
+                        description: Type is the Service type. The AdminServer Service
+                          always uses ClusterIP.
                         enum:
                         - ClusterIP
                         - NodePort
@@ -1601,7 +1611,8 @@ spec:
                         type: object
                       type:
                         default: ClusterIP
-                        description: Type is the Service type for client/admin services.
+                        description: Type is the Service type. The AdminServer Service
+                          always uses ClusterIP.
                         enum:
                         - ClusterIP
                         - NodePort

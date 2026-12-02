@@ -77,6 +77,30 @@ func TestRenderZooCfgRejectsReservedExtra(t *testing.T) {
 	if _, err := RenderZooCfg(zc); err == nil {
 		t.Fatal("expected reserved key to be rejected")
 	}
+	zc.Spec.Config.Extra = map[string]string{"skipACL": "yes"}
+	if _, err := RenderZooCfg(zc); err == nil {
+		t.Fatal("expected skipACL to be rejected")
+	}
+	zc.Spec.Config.Extra = map[string]string{"DigestAuthenticationProvider.superDigest": "super:override"}
+	if _, err := RenderZooCfg(zc); err == nil {
+		t.Fatal("expected a superuser digest override to be rejected")
+	}
+}
+
+func TestRenderZooCfgRejectsWhitelistInjection(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Config.FourLetterWordWhitelist = []string{"ruok", "srvr", "mntr\nadmin.enableServer=false"}
+	if _, err := RenderZooCfg(zc); err == nil {
+		t.Fatal("expected a whitelist entry with whitespace to be rejected")
+	}
+}
+
+func TestBuildRejectsSecurityJVMOverrides(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.JVM.ExtraOptions = []string{"-Dzookeeper.skipACL=yes"}
+	if _, err := Build(BuildInput{Cluster: zc, Seed: SeedMembers(zc, "cluster.local"), ClusterDomain: "cluster.local", Replicas: 3}); err == nil {
+		t.Fatal("expected operator-managed JVM properties to be rejected")
+	}
 }
 
 func TestRenderZooCfgPurgeInterval(t *testing.T) {

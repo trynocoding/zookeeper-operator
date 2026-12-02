@@ -41,6 +41,8 @@ var reservedConfigKeys = map[string]struct{}{
 	"servercnxnfactory":             {},
 	"secureclientport":              {},
 	"portunification":               {},
+	"skipacl":                       {},
+	"digestauthenticationprovider.superdigest": {},
 }
 
 // RenderZooCfg returns the static zoo.cfg. The membership lives in
@@ -82,6 +84,11 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 	if len(whitelist) == 0 {
 		whitelist = []string{"ruok", "srvr", "mntr"}
 	}
+	for _, command := range whitelist {
+		if !validFourLetterCommand(command) {
+			return "", fmt.Errorf("4lw.commands.whitelist entry %q is not a lowercase 4lw command name", command)
+		}
+	}
 	if !cfg.AdminServer.Enabled {
 		// With the AdminServer disabled, health and role detection use 4lw.
 		if !contains(whitelist, "ruok") || !contains(whitelist, "srvr") {
@@ -112,6 +119,32 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 		line(key, cfg.Extra[key])
 	}
 	return b.String(), nil
+}
+
+// validFourLetterCommand keeps user-supplied whitelist entries from adding
+// whitespace, commas or newlines to the rendered 4lw.commands.whitelist line.
+func validFourLetterCommand(value string) bool {
+	if value == "" {
+		return false
+	}
+	for _, r := range value {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+// validateJVMOptions rejects options that would override operator-managed
+// security properties such as the superuser digest or ACL enforcement.
+func validateJVMOptions(options []string) error {
+	for _, option := range options {
+		if strings.HasPrefix(option, "-Dzookeeper.skipACL") ||
+			strings.HasPrefix(option, "-Dzookeeper.DigestAuthenticationProvider.superDigest=") {
+			return fmt.Errorf("jvm.extraOptions must not override operator-managed security properties: %q", option)
+		}
+	}
+	return nil
 }
 
 func purgeIntervalHours(value string) (int, error) {

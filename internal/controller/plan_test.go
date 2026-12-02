@@ -67,6 +67,7 @@ func TestPlanMembershipTransitions(t *testing.T) {
 		{"shrink only in the barrier action", 5, 4, 5, 3, 0, actionShrink, 4},
 		{"recover legacy resize after adding membership", 3, 4, 3, 5, 0, actionResize, 4},
 		{"wait for the removed fourth pod to exit", 3, 3, 4, 3, 0, actionWait, 3},
+		{"cancel pending join when target shrinks", 4, 3, 3, 3, 4, actionClearJoin, 4},
 		{"steady state", 3, 3, 3, 3, 0, actionNone, 3},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,24 +126,64 @@ func TestPlanWaitsForExpectedMembers(t *testing.T) {
 	}
 }
 
+func TestPlanStopsWithQuorumWhenVoterIsMissing(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(1)
+	zk.Spec.Operation.Stopped = true
+	// Two of three voters are serving, including the leader: quorum is available.
+	obs := planObserved(r, zk, 3, 3, 2)
+	if got := r.plan(zk, obs); got.kind != actionSaveRecovery || got.stsReplicas != 3 {
+		t.Fatalf("stop should record committed membership with quorum: %+v", got)
+	}
+	// Without a voting quorum the operator must wait before recording.
+	obs = planObserved(r, zk, 3, 3, 1)
+	if got := r.plan(zk, obs); got.kind != actionWait {
+		t.Fatalf("stop without quorum should wait: %+v", got)
+	}
+}
+
+func TestPlanRecoversRecordedMembershipWithoutStatefulSet(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(5)
+	zk.Status.RecoveryReplicas, zk.Status.RecoveryVersion = 3, "2a"
+	if got := r.plan(zk, &observed{}); got.kind != actionResize || got.stsReplicas != 3 {
+		t.Fatalf("recovery should recreate the recorded membership: %+v", got)
+	}
+}
+
+func TestSeedUsesRecoveryReplicasWithoutStatefulSet(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(5)
+	zk.Status.RecoveryReplicas = 2
+	members, err := r.seed(zk, &observed{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(members) != 2 || members[0].ID != 1 || members[1].ID != 2 {
+		t.Fatalf("seed = %+v, want the recorded two members", members)
+	}
+}
+
 func TestDisruptionFloorUsesCommittedMembership(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
 	zk := testZk(3)
 	for _, tt := range []struct {
 		name       string
 		sts, votes int32
+		desired    int32
 		unowned    int32
 		want       int32
 	}{
-		{"healthy stable cluster", 3, 3, 0, 2},
-		{"downsizing before reconfiguration", 5, 5, 0, 5},
-		{"downsizing after first reconfiguration", 5, 4, 0, 5},
-		{"matching unowned pod", 3, 3, 1, 3},
+		{"healthy stable cluster", 3, 3, 3, 0, 2},
+		{"downsizing before reconfiguration", 5, 5, 3, 0, 5},
+		{"downsizing after first reconfiguration", 5, 4, 3, 0, 5},
+		{"matching unowned pod", 3, 3, 3, 1, 3},
+		{"deferred membership keeps the stable floor", 5, 5, 5, 0, 3},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			obs := planObserved(r, zk, tt.sts, tt.votes, tt.votes)
 			obs.unownedPods = tt.unowned
-			if got := disruptionFloor(zk, obs); got != tt.want {
+			if got := disruptionFloor(zk, obs, tt.desired); got != tt.want {
 				t.Fatalf("disruption floor=%d, want %d", got, tt.want)
 			}
 		})

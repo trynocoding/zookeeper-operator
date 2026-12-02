@@ -22,6 +22,8 @@ func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) p
 	switch {
 	case obs.sts == nil && zk.Spec.Operation.Stopped:
 		return plannedAction{kind: actionNone}
+	case obs.sts == nil && zk.Status.RecoveryReplicas != 0:
+		return resize(zk.Status.RecoveryReplicas)
 	case obs.sts == nil:
 		return plannedAction{kind: actionBootstrap, stsReplicas: spec}
 	case current == 0 && zk.Spec.Operation.Stopped:
@@ -49,6 +51,10 @@ func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) p
 	}
 
 	if id := zk.Status.PendingJoin; id != 0 {
+		if id > count && id > zk.Spec.Replicas {
+			// The join was recorded for a target that no longer needs it.
+			return plannedAction{kind: actionClearJoin, stsReplicas: current}
+		}
 		switch {
 		case id == count && current == count && allServing:
 			return plannedAction{kind: actionClearJoin, stsReplicas: current}
@@ -77,10 +83,12 @@ func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) p
 		return wait("waiting for the removed Pod to exit")
 	case zk.Spec.Operation.Stopped && zk.Status.RecoveryReplicas == current && zk.Status.RecoveryVersion == version:
 		return resize(0)
-	case !allServing:
-		return wait("waiting for all committed voters to synchronize")
+	case zk.Spec.Operation.Stopped && !available(obs, zk):
+		return wait("waiting for a leader and voting quorum before recording recovery membership")
 	case zk.Spec.Operation.Stopped:
 		return plannedAction{kind: actionSaveRecovery, stsReplicas: current}
+	case !allServing:
+		return wait("waiting for all committed voters to synchronize")
 	case current < spec:
 		return plannedAction{kind: actionSaveJoin, stsReplicas: current}
 	case current > spec:
@@ -123,4 +131,24 @@ func (r *ClusterReconciler) joinSeed(zk *v1alpha1.ZookeeperCluster, obs *observe
 	members := build.SeedFromConfig(obs.config)
 	members = append(members, member(id, zk, r.ClusterDomain))
 	return build.RenderDynamicSeed(members)
+}
+
+func isMembershipAction(kind actionKind) bool {
+	switch kind {
+	case actionSaveJoin, actionResize, actionShrink, actionAddMember, actionRemoveMember:
+		return true
+	default:
+		return false
+	}
+}
+
+func upgradeOperationActive(op v1alpha1.OperationStatus) bool {
+	return operationActive(op) && op.Type == v1alpha1.OperationTypeUpgrade
+}
+
+func membershipOperationActive(op v1alpha1.OperationStatus) bool {
+	if !operationActive(op) {
+		return false
+	}
+	return op.Type == v1alpha1.OperationTypeScaleUp || op.Type == v1alpha1.OperationTypeScaleDown
 }

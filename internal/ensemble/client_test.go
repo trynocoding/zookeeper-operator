@@ -39,6 +39,20 @@ func TestParseConfigWithoutMembers(t *testing.T) {
 	}
 }
 
+func TestParseConfigRejectsMalformedMembers(t *testing.T) {
+	for _, raw := range []string{
+		"server.1=:2888:3888:participant;2181\nversion=1\n",
+		"server.1=host:not-a-port:3888:participant;2181\nversion=1\n",
+		"server.1=host:2888:3888:stranger;2181\nversion=1\n",
+		"server.1=host:2888:3888:participant;not-a-port\nversion=1\n",
+		"server.1=host:2888:3888:participant;2181\nserver.1=host:2888:3888:participant;2181\nversion=1\n",
+	} {
+		if _, err := ParseConfig(raw); err == nil {
+			t.Fatalf("expected an error for %q", raw)
+		}
+	}
+}
+
 func TestSuperUserDigest(t *testing.T) {
 	got := SuperUserDigest("super", "admin")
 	want := "super:xQJmxLMiHGwaqBvst5y6rkB6HQs="
