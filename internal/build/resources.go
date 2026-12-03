@@ -3,15 +3,17 @@ package build
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"fmt"
+	"net"
 	"sort"
 	"strconv"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/ensemble"
@@ -38,6 +40,8 @@ type BuildInput struct {
 	Seed            []ensemble.Member
 	ClusterDomain   string
 	SuperUserDigest string
+	ClientTLSCAHash string
+	ExternalClient  string
 	Replicas        int32
 	DisruptionFloor int32
 }
@@ -80,13 +84,12 @@ func Build(in BuildInput) (*Resources, error) {
 		AdminService:        adminService(c),
 		MetricsService:      metricsService(c),
 		PodDisruptionBudget: podDisruptionBudget(c, in.DisruptionFloor),
-		StatefulSet:         BuildStatefulSet(c, in.Replicas, configHash, in.SuperUserDigest),
+		StatefulSet:         BuildStatefulSet(in, configHash),
 		ConfigHash:          configHash,
 	}
 
 	if c.Spec.Discovery.IsEnabled() {
-		discovery := discoveryConfigMap(c, in.Seed, in.ClusterDomain)
-		res.Discovery = discovery
+		res.Discovery = discoveryConfigMap(in)
 	}
 	return res, nil
 }
@@ -102,7 +105,7 @@ func StaticConfigMap(c *v1alpha1.ZookeeperCluster, hash, zooCfg, logback string)
 
 func headlessService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 	ports := []corev1.ServicePort{
-		{Name: "client", Port: v1alpha1.DefaultClientPort, TargetPort: intstr.FromString("client")},
+		{Name: "client", Port: c.Spec.ClientPort(), TargetPort: intstr.FromString("client")},
 		{Name: "quorum", Port: v1alpha1.DefaultQuorumPort, TargetPort: intstr.FromString("quorum")},
 		{Name: "election", Port: v1alpha1.DefaultElectionPort, TargetPort: intstr.FromString("election")},
 	}
@@ -143,7 +146,7 @@ func clientService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 			Type:     serviceType,
 			Selector: SelectorLabels(c),
 			Ports: []corev1.ServicePort{
-				{Name: "client", Port: v1alpha1.DefaultClientPort, TargetPort: intstr.FromString("client")},
+				{Name: "client", Port: c.Spec.ClientPort(), TargetPort: intstr.FromString("client")},
 			},
 		},
 	}
@@ -210,25 +213,25 @@ func podDisruptionBudget(c *v1alpha1.ZookeeperCluster, floor int32) *policyv1.Po
 	}
 }
 
-func discoveryConfigMap(c *v1alpha1.ZookeeperCluster, members []ensemble.Member, clusterDomain string) *corev1.ConfigMap {
-	hosts := make([]string, 0, len(members))
-	sorted := append([]ensemble.Member(nil), members...)
+func discoveryConfigMap(in BuildInput) *corev1.ConfigMap {
+	c := in.Cluster
+	port := strconv.Itoa(int(c.Spec.ClientPort()))
+	hosts := make([]string, 0, len(in.Seed))
+	sorted := append([]ensemble.Member(nil), in.Seed...)
 	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
 	for _, member := range sorted {
-		port := member.ClientPort
-		if port == 0 {
-			port = v1alpha1.DefaultClientPort
-		}
-		hosts = append(hosts, member.Host+":"+strconv.Itoa(int(port)))
+		hosts = append(hosts, net.JoinHostPort(member.Host, port))
 	}
-	client := fmt.Sprintf("%s.%s.svc.%s:%d", ClientServiceName(c), c.Namespace, clusterDomain, v1alpha1.DefaultClientPort)
 
 	data := map[string]string{
-		"ZOOKEEPER":        client,
-		"ZOOKEEPER_HOSTS":  join(hosts),
-		"ZOOKEEPER_PORT":   strconv.Itoa(int(v1alpha1.DefaultClientPort)),
-		"ZOOKEEPER_TLS":    "false",
+		"ZOOKEEPER":        net.JoinHostPort(ClientHostname(c, in.ClusterDomain), port),
+		"ZOOKEEPER_HOSTS":  strings.Join(hosts, ","),
+		"ZOOKEEPER_PORT":   port,
+		"ZOOKEEPER_TLS":    strconv.FormatBool(c.Spec.ClientTLS != nil),
 		"ZOOKEEPER_CHROOT": "",
+	}
+	if in.ExternalClient != "" {
+		data["ZOOKEEPER_EXTERNAL"] = in.ExternalClient
 	}
 	data["ZOOKEEPER_DISCOVERY_HASH"] = discoveryHash(data)
 
@@ -258,13 +261,33 @@ func discoveryHash(data map[string]string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-func join(values []string) string {
-	out := ""
-	for i, value := range values {
-		if i > 0 {
-			out += ","
-		}
-		out += value
+// LoadBalancerClientEndpoints formats published addresses only after the
+// Service has the expected client port. Ingress order is not significant.
+func LoadBalancerClientEndpoints(service *corev1.Service, clientPort int32) string {
+	if service.Spec.Type != corev1.ServiceTypeLoadBalancer || !service.DeletionTimestamp.IsZero() {
+		return ""
 	}
-	return out
+	for _, port := range service.Spec.Ports {
+		if port.Name != "client" || port.Port != clientPort {
+			continue
+		}
+		portText := strconv.Itoa(int(clientPort))
+		endpoints := make(map[string]struct{})
+		for _, ingress := range service.Status.LoadBalancer.Ingress {
+			host := strings.ToLower(strings.TrimSuffix(ingress.Hostname, "."))
+			if len(validation.IsDNS1123Subdomain(host)) == 0 {
+				endpoints[net.JoinHostPort(host, portText)] = struct{}{}
+			}
+			if ip := net.ParseIP(ingress.IP); ip != nil && !ip.IsUnspecified() {
+				endpoints[net.JoinHostPort(ip.String(), portText)] = struct{}{}
+			}
+		}
+		out := make([]string, 0, len(endpoints))
+		for endpoint := range endpoints {
+			out = append(out, endpoint)
+		}
+		sort.Strings(out)
+		return strings.Join(out, ",")
+	}
+	return ""
 }

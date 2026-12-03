@@ -13,8 +13,10 @@ const (
 	// supported version matrix and the e2e suite.
 	DefaultZookeeperTag = "3.9.7"
 
-	// DefaultClientPort is the ZooKeeper client port inside the pod.
+	// DefaultClientPort is the plaintext ZooKeeper client port.
 	DefaultClientPort int32 = 2181
+	// SecureClientPort is the TLS ZooKeeper client port when clientTLS is configured.
+	SecureClientPort int32 = 2282
 	// DefaultQuorumPort is the ZooKeeper quorum port inside the pod.
 	DefaultQuorumPort int32 = 2888
 	// DefaultElectionPort is the ZooKeeper leader election port inside the pod.
@@ -375,6 +377,16 @@ type ServiceSpec struct {
 	Admin ServiceConfig `json:"admin,omitempty"`
 }
 
+// ClientTLSSpec enables server-authenticated TLS for network clients. It does
+// not encrypt quorum traffic or require clients to present a certificate.
+type ClientTLSSpec struct {
+	// SecretName references an immutable TLS Secret in the cluster namespace
+	// with tls.crt, tls.key and ca.crt. Use a new name with the same CA to renew.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	SecretName string `json:"secretName"`
+}
+
 // ZookeeperClusterSpec defines the desired state of ZookeeperCluster. Cross-field
 // validation is performed by the admission webhook so the CRD stays installable
 // on Kubernetes versions without CEL cost-budget support.
@@ -388,6 +400,13 @@ type ZookeeperClusterSpec struct {
 	// Image is the ZooKeeper container image.
 	// +kubebuilder:default={}
 	Image ImageSpec `json:"image,omitempty"`
+
+	// ImagePullSecrets are same-namespace credentials used to pull Pod images.
+	// +kubebuilder:validation:MaxItems=32
+	ImagePullSecrets []corev1.LocalObjectReference `json:"imagePullSecrets,omitempty"`
+
+	// ClientTLS enables TLS on the client endpoint. Its presence is immutable.
+	ClientTLS *ClientTLSSpec `json:"clientTLS,omitempty"`
 
 	// Config contains supported zoo.cfg settings.
 	// +kubebuilder:default={}
@@ -473,6 +492,9 @@ type MemberStatus struct {
 type Endpoints struct {
 	// Client is the client Service DNS name and port.
 	Client string `json:"client,omitempty"`
+
+	// External is a comma-separated list of addresses assigned to the client LoadBalancer.
+	External string `json:"external,omitempty"`
 
 	// Headless is the headless Service DNS name.
 	Headless string `json:"headless,omitempty"`
@@ -619,6 +641,14 @@ type ZookeeperClusterList struct {
 
 func init() {
 	SchemeBuilder.Register(&ZookeeperCluster{}, &ZookeeperClusterList{})
+}
+
+// ClientPort returns the port exposed to network clients.
+func (s *ZookeeperClusterSpec) ClientPort() int32 {
+	if s.ClientTLS != nil {
+		return SecureClientPort
+	}
+	return DefaultClientPort
 }
 
 // MaxClientCnxnsValue returns the configured per-client connection limit.

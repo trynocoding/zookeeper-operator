@@ -102,11 +102,27 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 	configPath := field.NewPath("spec", "config")
 	cfg := &spec.Config
 
-	if cfg.AdminServer.IsEnabled() && isZooKeeperPort(cfg.AdminServer.Port) {
+	for i, secret := range spec.ImagePullSecrets {
+		path := field.NewPath("spec", "imagePullSecrets").Index(i).Child("name")
+		if problems := validation.IsDNS1123Subdomain(secret.Name); len(problems) > 0 {
+			errs = append(errs, field.Invalid(path, secret.Name, strings.Join(problems, "; ")))
+		}
+	}
+	if spec.ClientTLS != nil {
+		secret := spec.ClientTLS.SecretName
+		if problems := validation.IsDNS1123Subdomain(secret); len(problems) > 0 {
+			errs = append(errs, field.Invalid(field.NewPath("spec", "clientTLS", "secretName"), secret, strings.Join(problems, "; ")))
+		}
+		if !cfg.AdminServer.IsEnabled() {
+			errs = append(errs, field.Forbidden(configPath.Child("adminServer", "enabled"), "client TLS requires the AdminServer for member observation"))
+		}
+	}
+
+	if cfg.AdminServer.IsEnabled() && isZooKeeperPort(spec, cfg.AdminServer.Port) {
 		errs = append(errs, field.Invalid(configPath.Child("adminServer", "port"), cfg.AdminServer.Port,
 			"enabled AdminServer port conflicts with a ZooKeeper port"))
 	}
-	if cfg.Metrics.IsEnabled() && isZooKeeperPort(cfg.Metrics.Port) {
+	if cfg.Metrics.IsEnabled() && isZooKeeperPort(spec, cfg.Metrics.Port) {
 		errs = append(errs, field.Invalid(configPath.Child("metrics", "port"), cfg.Metrics.Port,
 			"enabled metrics port conflicts with a ZooKeeper port"))
 	}
@@ -146,6 +162,9 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 
 func validateImmutable(old, new *zkv1.ZookeeperClusterSpec) field.ErrorList {
 	var errs field.ErrorList
+	if (old.ClientTLS == nil) != (new.ClientTLS == nil) {
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "clientTLS"), "client TLS mode is immutable"))
+	}
 	errs = append(errs, validateVolumeImmutable(field.NewPath("spec", "storage", "data"),
 		&old.Storage.Data, &new.Storage.Data)...)
 
@@ -183,8 +202,8 @@ func optionalStringEqual(a, b *string) bool {
 	return *a == *b
 }
 
-func isZooKeeperPort(port int32) bool {
-	return port == zkv1.DefaultClientPort || port == zkv1.DefaultQuorumPort || port == zkv1.DefaultElectionPort
+func isZooKeeperPort(spec *zkv1.ZookeeperClusterSpec, port int32) bool {
+	return port == zkv1.DefaultClientPort || port == zkv1.DefaultQuorumPort || port == zkv1.DefaultElectionPort || port == spec.ClientPort()
 }
 
 func renderError(path *field.Path, cfg *zkv1.ConfigSpec, err error) *field.Error {

@@ -15,6 +15,7 @@
 | `zk_observability.yaml` | 自定义端口、JSON 日志、抓取注解 | `adminServer.port`、`metrics.port`、`podMetadata` |
 | `zk_discovery_metrics_disabled.yaml` | 关闭 discovery 和内置 metrics | `discovery.enabled: false`、`config.metrics.enabled: false` |
 | `zk_service_loadbalancer.yaml` | 客户端端口暴露到集群外 | `services.client.type: LoadBalancer` |
+| `zk_client_tls.yaml` | 客户端 TLS | 先建同命名空间的不可变 Secret；见 [证书配置](../../README.md#为客户端启用-tls) |
 | `zk_zone_scheduling.yaml` | 多可用区调度 | zone 打散、反亲和、toleration |
 | `zk_config_tuning.yaml` | 调 ZooKeeper 参数 | `config.extra`、会话超时、自动清理 |
 | `zk_storage_delete.yaml` | 删除 CR 时清理 PVC | `reclaimPolicy: Delete` |

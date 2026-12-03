@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"strconv"
 )
 
 var (
@@ -25,6 +27,7 @@ type Member struct {
 	QuorumPort   int32
 	ElectionPort int32
 	ClientPort   int32
+	ClientHost   string // empty for the wildcard address
 }
 
 // Config is the current dynamic membership stored in /zookeeper/config.
@@ -86,5 +89,9 @@ func (m Member) ServerLine() string {
 	if clientPort == 0 {
 		clientPort = 2181
 	}
-	return fmt.Sprintf("server.%d=%s:%d:%d:%s;%d", m.ID, m.Host, quorumPort, electionPort, role, clientPort)
+	client := strconv.Itoa(int(clientPort))
+	if m.ClientHost != "" {
+		client = net.JoinHostPort(m.ClientHost, client)
+	}
+	return fmt.Sprintf("server.%d=%s:%d:%d:%s;%s", m.ID, m.Host, quorumPort, electionPort, role, client)
 }

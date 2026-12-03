@@ -32,6 +32,17 @@ version=100000000
 	}
 }
 
+func TestClientLoopbackAddressRoundTrips(t *testing.T) {
+	const entry = "server.1=zk-0:2888:3888:participant;127.0.0.1:2181"
+	cfg, err := ParseConfig(entry + "\nversion=1\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if line := cfg.Members[0].ServerLine(); line != entry {
+		t.Fatalf("after parsing: %q, want %q", line, entry)
+	}
+}
+
 func TestParseConfigWithoutMembers(t *testing.T) {
 	_, err := ParseConfig("tickTime=2000\n")
 	if !errors.Is(err, ErrNoDynamicConfig) {

@@ -68,6 +68,17 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 		line("dataLogDir", "/datalog")
 	}
 	line("clientPort", v1alpha1.DefaultClientPort)
+	if c.Spec.ClientTLS != nil {
+		// ZooKeeper 3.9 requires a client address in incremental reconfig
+		// entries. Keep that plaintext listener on loopback, never in a Service.
+		line("clientPortAddress", loopbackClientHost)
+		line("secureClientPort", v1alpha1.SecureClientPort)
+		line("serverCnxnFactory", "org.apache.zookeeper.server.NettyServerCnxnFactory")
+		line("client.portUnification", false)
+		line("ssl.clientAuth", "none")
+		line("ssl.keyStore.location", clientTLSRuntimeDir+"/server.pem")
+		line("ssl.keyStore.type", "PEM")
+	}
 	line("maxClientCnxns", cfg.MaxClientCnxnsValue())
 	line("globalOutstandingLimit", cfg.GlobalOutstandingLimit)
 	line("snapCount", cfg.SnapCount)
@@ -113,7 +124,7 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 		}
 		lower := strings.ToLower(key)
 		_, reserved := reservedConfigKeys[lower]
-		if reserved || strings.HasPrefix(lower, "server.") ||
+		if reserved || clientTLSConfigKey(lower) || strings.HasPrefix(lower, "server.") ||
 			strings.HasPrefix(lower, "group.") || strings.HasPrefix(lower, "weight.") {
 			return "", fmt.Errorf("config.extra key %q is reserved by the operator", key)
 		}
@@ -136,6 +147,16 @@ func validFourLetterCommand(value string) bool {
 	return true
 }
 
+// clientTLSConfigKey matches operator-owned client listener and TLS properties.
+func clientTLSConfigKey(lower string) bool {
+	switch lower {
+	case "clientport", "clientportaddress", "secureclientport", "secureclientportaddress",
+		"servercnxnfactory", "client.portunification", "portunification":
+		return true
+	}
+	return strings.HasPrefix(lower, "ssl.")
+}
+
 // ValidateJVMOptions rejects options that would override operator-managed
 // security properties such as the superuser digest or ACL enforcement.
 //
@@ -148,10 +169,9 @@ func ValidateJVMOptions(options []string) error {
 		if strings.IndexFunc(option, unicode.IsSpace) >= 0 {
 			return fmt.Errorf("jvm.extraOptions[%d] must not contain whitespace", i)
 		}
-		if option == "-Dzookeeper.skipACL" ||
-			strings.HasPrefix(option, "-Dzookeeper.skipACL=") ||
-			option == "-Dzookeeper.DigestAuthenticationProvider.superDigest" ||
-			strings.HasPrefix(option, "-Dzookeeper.DigestAuthenticationProvider.superDigest=") {
+		property, _, _ := strings.Cut(strings.ToLower(option), "=")
+		if key, ok := strings.CutPrefix(property, "-dzookeeper."); ok &&
+			(key == "skipacl" || key == "digestauthenticationprovider.superdigest" || clientTLSConfigKey(key)) {
 			return fmt.Errorf("jvm.extraOptions[%d] must not override operator-managed security properties", i)
 		}
 	}
@@ -230,17 +250,27 @@ func RenderPodNameFQDN(clusterName, namespace, clusterDomain string, ordinal int
 // SeedMembers builds the initial member list for a brand-new cluster.
 func SeedMembers(c *v1alpha1.ZookeeperCluster, clusterDomain string) []ensemble.Member {
 	members := make([]ensemble.Member, 0, c.Spec.Replicas)
-	for ordinal := int32(0); ordinal < c.Spec.Replicas; ordinal++ {
-		members = append(members, ensemble.Member{
-			ID:           ordinal + 1,
-			Host:         RenderPodNameFQDN(c.Name, c.Namespace, clusterDomain, ordinal),
-			Role:         "participant",
-			QuorumPort:   v1alpha1.DefaultQuorumPort,
-			ElectionPort: v1alpha1.DefaultElectionPort,
-			ClientPort:   v1alpha1.DefaultClientPort,
-		})
+	for id := int32(1); id <= c.Spec.Replicas; id++ {
+		members = append(members, EnsembleMember(c, clusterDomain, id))
 	}
 	return members
+}
+
+// EnsembleMember describes the addresses written into dynamic membership, not
+// the client-facing Service endpoint.
+func EnsembleMember(c *v1alpha1.ZookeeperCluster, clusterDomain string, id int32) ensemble.Member {
+	member := ensemble.Member{
+		ID:           id,
+		Host:         RenderPodNameFQDN(c.Name, c.Namespace, clusterDomain, id-1),
+		Role:         "participant",
+		QuorumPort:   v1alpha1.DefaultQuorumPort,
+		ElectionPort: v1alpha1.DefaultElectionPort,
+		ClientPort:   v1alpha1.DefaultClientPort,
+	}
+	if c.Spec.ClientTLS != nil {
+		member.ClientHost = loopbackClientHost
+	}
+	return member
 }
 
 // SeedFromConfig converts the live ensemble config into a seed.

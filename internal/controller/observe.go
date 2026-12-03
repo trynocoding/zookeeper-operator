@@ -20,13 +20,15 @@ import (
 )
 
 type observed struct {
-	sts         *appsv1.StatefulSet
-	pods        []corev1.Pod
-	client      ensemble.Client
-	config      *ensemble.Config
-	members     []ensemble.MemberStatus
-	ensembleErr error
-	unownedPods int32
+	sts             *appsv1.StatefulSet
+	pods            []corev1.Pod
+	client          ensemble.Client
+	config          *ensemble.Config
+	members         []ensemble.MemberStatus
+	ensembleErr     error
+	unownedPods     int32
+	clientTLSCAHash string
+	externalClient  string
 }
 
 func sortPods(pods []corev1.Pod) {

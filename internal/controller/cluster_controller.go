@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -217,6 +218,8 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		Seed:            seed,
 		ClusterDomain:   r.ClusterDomain,
 		SuperUserDigest: digest,
+		ClientTLSCAHash: obs.clientTLSCAHash,
+		ExternalClient:  obs.externalClient,
 		Replicas:        plan.stsReplicas,
 		DisruptionFloor: disruptionFloor(zk, obs, floorDesired),
 	})
@@ -727,14 +730,7 @@ func (r *ClusterReconciler) seed(zk *v1alpha1.ZookeeperCluster, obs *observed) (
 }
 
 func member(id int32, zk *v1alpha1.ZookeeperCluster, clusterDomain string) ensemble.Member {
-	return ensemble.Member{
-		ID:           id,
-		Host:         build.RenderPodNameFQDN(zk.Name, zk.Namespace, clusterDomain, id-1),
-		Role:         "participant",
-		QuorumPort:   v1alpha1.DefaultQuorumPort,
-		ElectionPort: v1alpha1.DefaultElectionPort,
-		ClientPort:   v1alpha1.DefaultClientPort,
-	}
+	return build.EnsembleMember(zk, clusterDomain, id)
 }
 
 func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperCluster, auth string) (*observed, error) {
@@ -750,13 +746,23 @@ func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperC
 		return nil, err
 	}
 
+	tlsConfig, caHash, err := r.clientTLS(ctx, zk, obs.sts)
+	if err != nil {
+		return nil, err
+	}
+	obs.clientTLSCAHash = caHash
+	obs.externalClient, err = r.observeExternalClient(ctx, zk)
+	if err != nil {
+		return nil, err
+	}
+
 	pods, unowned, err := r.pods(ctx, zk, obs.sts)
 	if err != nil {
 		return nil, err
 	}
 	obs.pods, obs.unownedPods = pods, unowned
 
-	endpoints := r.endpoints(pods)
+	endpoints := r.endpoints(pods, zk.Spec.ClientPort())
 	if len(endpoints) == 0 {
 		return obs, nil
 	}
@@ -764,7 +770,7 @@ func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperC
 	if !zk.Spec.Config.AdminServer.IsEnabled() {
 		adminPort = 0
 	}
-	clientImpl, err := r.dial(ctx, endpoints, auth, adminPort)
+	clientImpl, err := r.dial(ctx, endpoints, auth, adminPort, tlsConfig)
 	if err != nil {
 		log.FromContext(ctx).Info("ensemble dial failed", "error", err.Error())
 		obs.ensembleErr = err
@@ -787,11 +793,26 @@ func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperC
 	return obs, nil
 }
 
-func (r *ClusterReconciler) dial(ctx context.Context, endpoints []string, auth string, adminPort int32) (ensemble.Client, error) {
+func (r *ClusterReconciler) observeExternalClient(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (string, error) {
+	if zk.Spec.Services.Client.Type != corev1.ServiceTypeLoadBalancer {
+		return "", nil
+	}
+	var service corev1.Service
+	key := client.ObjectKey{Namespace: zk.Namespace, Name: build.ClientServiceName(zk)}
+	if err := r.liveReader().Get(ctx, key, &service); err != nil {
+		return "", client.IgnoreNotFound(err)
+	}
+	if !ownedObject(&service, zk) {
+		return "", nil // apply will report the ownership conflict
+	}
+	return build.LoadBalancerClientEndpoints(&service, zk.Spec.ClientPort()), nil
+}
+
+func (r *ClusterReconciler) dial(ctx context.Context, endpoints []string, auth string, adminPort int32, tlsConfig *tls.Config) (ensemble.Client, error) {
 	if r.NewEnsembleClient != nil {
 		return r.NewEnsembleClient(ctx, endpoints, auth, adminPort)
 	}
-	return ensemble.Dial(ctx, endpoints, auth, adminPort)
+	return ensemble.Dial(ctx, endpoints, auth, adminPort, tlsConfig)
 }
 
 func (r *ClusterReconciler) pods(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet) ([]corev1.Pod, int32, error) {
@@ -813,7 +834,7 @@ func (r *ClusterReconciler) pods(ctx context.Context, zk *v1alpha1.ZookeeperClus
 	return pods, int32(len(list.Items) - len(pods)), nil
 }
 
-func (r *ClusterReconciler) endpoints(pods []corev1.Pod) []string {
+func (r *ClusterReconciler) endpoints(pods []corev1.Pod, clientPort int32) []string {
 	seen := map[string]struct{}{}
 	var out []string
 	add := func(endpoint string) {
@@ -832,7 +853,7 @@ func (r *ClusterReconciler) endpoints(pods []corev1.Pod) []string {
 	// attempt fail, which is exactly the window a scale-up operates in.
 	for _, pod := range pods {
 		if pod.Status.PodIP != "" {
-			add(net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(v1alpha1.DefaultClientPort))))
+			add(net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(clientPort))))
 		}
 	}
 	return out

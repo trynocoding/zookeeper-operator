@@ -102,7 +102,9 @@ init 容器从 Pod ordinal 生成 `myid`。如果数据卷里已经有不同的 
 
 `jvm.extraOptions` 一个元素一个参数。元素里不能有空白，不能覆盖 `skipACL` 或 `superDigest`。
 
-调度字段：`nodeSelector`、`tolerations`、`affinity`、`topologySpreadConstraints`、`priorityClassName`、`terminationGracePeriodSeconds`。`podMetadata` 可以加标签和注解，Operator 自己的标签优先。
+调度字段：`nodeSelector`、`tolerations`、`affinity`、`topologySpreadConstraints`、`priorityClassName`、`terminationGracePeriodSeconds`。未设置 `scheduling.affinity` 时，默认优先把同一集群的成员分到不同 hostname；节点不足时仍允许同节点调度。显式配置 `affinity` 会替换默认规则。`podMetadata` 可以加标签和注解，Operator 自己的标签优先。
+
+从私有仓库拉取 ZooKeeper 镜像时，在同一命名空间创建 `kubernetes.io/dockerconfigjson` Secret，再设置 `spec.imagePullSecrets: [{name: regcred}]`。凭据用于主容器和 init 容器，不会修改 ServiceAccount。
 
 Pod 默认非 root（uid/gid 1000）、只读根文件系统、丢弃全部 capability、RuntimeDefault seccomp、不挂 ServiceAccount token。
 
@@ -128,6 +130,8 @@ ZOOKEEPER_DISCOVERY_HASH: "..."
 
 `status.endpoints` 和 `status.discovery.hash` 也会写一份，消费者不一定要读 ConfigMap。
 
+当 client Service 是 `LoadBalancer` 且已分配地址时，`status.endpoints.external` 和 discovery 的 `ZOOKEEPER_EXTERNAL` 才会发布外部连接串，例如 `192.0.2.10:2181,zk.example.com:2181`。地址读取自 Service 的 `status.loadBalancer.ingress`（IP 或 hostname），不会替换内部的 `ZOOKEEPER`。地址撤销后，外部连接串也会移除。NodePort 不自动发布外部地址。
+
 ### 状态和事件
 
 Conditions 都带 `observedGeneration`：
@@ -151,12 +155,28 @@ ZooKeeper 的 Prometheus provider 可以打开，默认 7000。Operator 自己�
 
 默认 4lw 白名单只有 `ruok`、`srvr`、`mntr`，不设置 `skipACL`。
 
+#### 为客户端启用 TLS
+
+创建集群前，在同一命名空间准备证书和未加密的私钥。`tls.crt` 应为 PEM，叶证书在前，后接中间证书；`ca.crt` 是 PEM 信任链。证书 SAN 必须包含内部客户端 Service 的完整域名（示例为 `zk-client.default.svc.cluster.local`）。如客户端使用 `ZOOKEEPER_HOSTS` 或外部连接串，也要为其访问的每个 hostname/IP 提供对应的 SAN。
+
+```bash
+kubectl -n default create secret generic zk-client-tls --type=kubernetes.io/tls \
+  --from-file=tls.crt=server.crt --from-file=tls.key=server.key --from-file=ca.crt=ca.crt \
+  --dry-run=client -o json | jq '.immutable = true' | kubectl create -f -
+kubectl apply -f config/samples/zk_client_tls.yaml
+```
+
+示例设置 `spec.clientTLS.secretName`。客户端 Service 和 discovery 改用 `2282`，`ZOOKEEPER_TLS=true`；客户端仍需启用 ZooKeeper TLS 并信任 `ca.crt`。LoadBalancer 应保留 TCP 透传，让客户端与 ZooKeeper 建立 TLS。`2181` 仅绑定到 Pod 的 `127.0.0.1`，不发布到集群网络；该回环地址用于 ZooKeeper 3.9 动态成员配置。TLS 模式必须保留 AdminServer，供 Operator 观测成员状态。Quorum、选举和 AdminServer 流量不加密，不要求客户端证书（不是 mTLS）。
+
+TLS 模式在创建时确定，不能给已有明文 ensemble 原地开启。证书到期前，以相同的 `ca.crt` 创建**新名字**的不可变 Secret，再修改 `spec.clientTLS.secretName`。Operator 验证证书后按现有 quorum 门禁滚动；完成前保留旧 Secret。不要删除后重建同名 Secret，也不要在此流程中更换 CA。若在线证书已过期，Operator 不能通过 TLS 验证成员并自动滚动，请在过期前续期。
+
 跨字段和不可变校验放在 validating webhook，不依赖 CRD CEL。webhook 用自签证书，`failurePolicy: Fail`：证书、Service 或 Operator 不可用时，CR 的创建和更新会被拒绝。
 
 webhook 拒绝的情况：
 
 - `metadata.name` 不是 DNS-1035 label，或超过 54 字符。
-- 启用的 AdminServer 或 metrics 端口是 2181/2888/3888；两者都启用时端口相同。
+- 启用的 AdminServer 或 metrics 端口与 2181/2888/3888 冲突；设置 `clientTLS` 时也不能占用 2282。两者都启用时端口不能相同。
+- 创建后增加或移除 `clientTLS`，或在 TLS 模式关闭 AdminServer。
 - `config.extra` 使用保留键、`server.*`、`group.*`、`weight.*`，或语法不合法。
 - 4lw 命令不是小写。
 - JVM 参数含空白，或覆盖 skipACL/superDigest。
@@ -208,7 +228,7 @@ flowchart LR
 - 已提交成员表和 StatefulSet/Pod 身份对不上时，Operator 只等待，不会自动改写成员表。读不到可信的 `/zookeeper/config` 时也一样。
 - 只支持 participant。代码能解析 observer，但期望成员校验要求 participant；已有 observer 的配置会被判为不匹配并等待。
 - 成员地址由 pod 序号和 headless Service 推导，不支持自定义 host、端口或跨集群成员。
-- client/quorum/election 端口固定 2181/2888/3888，不能通过 CR 改。
+- 明文客户端、TLS 客户端、quorum 和选举端口分别固定为 2181/2282/2888/3888。
 - 没有自动修复“所有 Pod 都滚到坏 revision”的情况。
 - 没有备份/恢复编排。PVC 保留不等于备份。
 - 不管理 znode 业务数据，也没有 `ZookeeperZnode` CRD。
@@ -228,14 +248,14 @@ flowchart LR
 
 - `config.extra` 不能覆盖这些键：`dataDir`、`dataLogDir`、`clientPort`、`dynamicConfigFile`、`standaloneEnabled`、`reconfigEnabled`、`admin.enableServer`、`admin.serverPort`、`metricsProvider.*`、`4lw.commands.whitelist`、`tickTime`、`initLimit`、`syncLimit`、`maxClientCnxns`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`autopurge.*`、`quorumListenOnAllIPs`、`serverCnxnFactory`、`secureClientPort`、`portUnification`、`skipACL`、`digestAuthenticationProvider.superDigest`，以及 `server.*`、`group.*`、`weight.*`。
 - `autopurge.purgeInterval` 必须是整小时，`0` 表示关闭；`6h30m` 会被拒绝。
-- 启用的 AdminServer 和 metrics 端口不能是 2181/2888/3888；两者同时启用时端口不能相同。禁用的端口不加入 headless Service 或 Pod 的端口声明。AdminServer 关闭时，4lw 白名单必须包含 `ruok` 和 `srvr`。
+- AdminServer 和 metrics 不得占用已启用的客户端端口或 quorum/选举端口，也不能使用相同端口。禁用的端口不加入 headless Service 或 Pod 声明。明文模式关闭 AdminServer 时，4lw 白名单必须包含 `ruok` 和 `srvr`。
 - 4lw 只接受小写命令名，最多 32 个，每个最多 32 字符。
 - 数值字段有最小值：`tickTime`、`initLimit`、`syncLimit`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`snapRetainCount` 都 ≥1；`maxClientCnxns` 可以为 0；端口范围 1–65535。
 - `config.extra` 的 key 不能含空白、`=`、`:`、`#`、`!`、反斜杠；value 不能含换行或反斜杠。
 - `jvm.extraOptions` 最多 64 个，每个最多 1024 字符；元素里不能有空白；不能覆盖 skipACL/superDigest。
 - `scheduling.terminationGracePeriodSeconds` 最小 1，0 会被 CRD 拒绝；未设置时默认 60。
 - `logging.format: json` 是简单 pattern，不是带转义的 JSON encoder。消息里有引号或换行时，输出可能不是合法 JSON。
-- 不支持 TLS、SASL、细粒度 ACL。`ZOOKEEPER_TLS` 永远是 `false`。
+- 仅支持服务器身份验证的客户端 TLS；不支持 quorum TLS、mTLS、SASL 或细粒度 ACL。客户端监听与 `ssl.*` 配置由 Operator 保留。
 
 ### 存储
 
@@ -255,8 +275,7 @@ flowchart LR
 - 不创建 NetworkPolicy、Ingress、ServiceMonitor、PrometheusRule。
 - AdminServer Service 只能是 ClusterIP，不能通过 CR 暴露到集群外。
 - client Service 支持 LoadBalancer/NodePort，但不管理云负载均衡器的健康检查、空闲超时或会话保持。ZooKeeper 是长连接，LB 空闲超时太短会导致会话断开。
-- discovery 里的 `ZOOKEEPER_HOSTS` 是集群内 headless FQDN，集群外不能直接解析。外部客户端要自己拼连接串。
-- 没有 TLS，客户端和 quorum 流量都是明文。
+- `ZOOKEEPER_HOSTS` 为集群内 headless FQDN。集群外可使用 `ZOOKEEPER_EXTERNAL` 中的 LoadBalancer 地址；NodePort 需自行配置连接串。外部发现表示地址已分配，不代表负载均衡器健康或证书覆盖了该地址。
 - 不支持 observer 角色管理，也没有 observer 流量。
 
 ### 可观测性
@@ -595,6 +614,8 @@ go vet ./...
 go test -race ./...
 ```
 
+`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl 和 jq，使用独立 kubeconfig 创建并清理临时三节点集群。CI 会运行这套回归：默认跨节点分布、认证镜像仓库、正反向 TLS 连接、`3→5→3` 扩缩容和持续写入下的证书滚动。外部连接串通过修改 Kind 中的 Service status 验证，不需要真实云负载均衡器。
+
 指定 `KUBEBUILDER_ASSETS` 可以用本地 API Server 跑 envtest，检查静态 ConfigMap 的 SSA 和 NotReady Pod 的 Eviction 判定：
 
 ```bash
@@ -619,7 +640,7 @@ KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -
 
 这些还没做：
 
-- TLS：client/quorum，用户 Secret 或 cert-manager。
+- quorum TLS、mTLS、CA 轮换和自动签发。
 - ACL：digest/SASL、znode 级授权。
 - `ZookeeperZnode` CRD：chroot 自助服务、每租户 discovery。
 - ServiceMonitor、PrometheusRule、Grafana dashboard。

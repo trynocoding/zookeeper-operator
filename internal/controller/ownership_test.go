@@ -146,7 +146,7 @@ func TestCheckScaleUpPVCs(t *testing.T) {
 				builder = builder.WithObjects(tt.pvc)
 			}
 			r := &ClusterReconciler{Client: builder.Build()}
-			err := r.checkScaleUpPVCs(ctx, zk, build.BuildStatefulSet(zk, 3, "hash", ""), 3, 4)
+			err := r.checkScaleUpPVCs(ctx, zk, build.BuildStatefulSet(build.BuildInput{Cluster: zk, Replicas: 3}, "hash"), 3, 4)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -166,7 +166,7 @@ func TestCheckScaleUpPVCsRejectsTerminatingPVC(t *testing.T) {
 	pvc.DeletionTimestamp = &now
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(pvc).Build()
 	r := &ClusterReconciler{Client: kube}
-	if err := r.checkScaleUpPVCs(ctx, zk, build.BuildStatefulSet(zk, 3, "hash", ""), 3, 4); err == nil {
+	if err := r.checkScaleUpPVCs(ctx, zk, build.BuildStatefulSet(build.BuildInput{Cluster: zk, Replicas: 3}, "hash"), 3, 4); err == nil {
 		t.Fatal("a terminating PVC must block scale-up")
 	}
 }
@@ -177,7 +177,7 @@ func TestKeepRunningRevisionRebuildsPinnedStaticConfig(t *testing.T) {
 	zooCfg := "tickTime=2000\n"
 	logback := "<logback/>"
 	hash := build.ConfigHash(zooCfg, logback)
-	sts := build.BuildStatefulSet(zk, 3, hash, "")
+	sts := build.BuildStatefulSet(build.BuildInput{Cluster: zk, Replicas: 3}, hash)
 	staticName := build.StaticConfigMapName(zk, hash)
 	res := &build.Resources{
 		StatefulSet:  &appsv1.StatefulSet{},
@@ -203,7 +203,7 @@ func TestKeepRunningRevisionUsesExistingPinnedStaticConfig(t *testing.T) {
 	zooCfg := "tickTime=2000\n"
 	logback := "<logback/>"
 	hash := build.ConfigHash(zooCfg, logback)
-	sts := build.BuildStatefulSet(zk, 3, hash, "")
+	sts := build.BuildStatefulSet(build.BuildInput{Cluster: zk, Replicas: 3}, hash)
 	staticName := build.StaticConfigMapName(zk, hash)
 	controller := true
 	static := &corev1.ConfigMap{
@@ -218,7 +218,7 @@ func TestKeepRunningRevisionUsesExistingPinnedStaticConfig(t *testing.T) {
 	desiredCfg := "tickTime=3000\n"
 	desiredHash := build.ConfigHash(desiredCfg, logback)
 	res := &build.Resources{
-		StatefulSet:  build.BuildStatefulSet(zk, 4, desiredHash, ""),
+		StatefulSet:  build.BuildStatefulSet(build.BuildInput{Cluster: zk, Replicas: 4}, desiredHash),
 		ConfigHash:   desiredHash,
 		StaticConfig: build.StaticConfigMap(zk, desiredHash, desiredCfg, logback),
 	}
@@ -241,7 +241,7 @@ func boolPtr(value bool) *bool { return &value }
 func TestKeepRunningRevisionRejectsUnreconstructableStaticConfig(t *testing.T) {
 	zk := testZk(3)
 	zk.UID = "cluster-uid"
-	sts := build.BuildStatefulSet(zk, 3, build.ConfigHash("running", "config"), "")
+	sts := build.BuildStatefulSet(build.BuildInput{Cluster: zk, Replicas: 3}, build.ConfigHash("running", "config"))
 	desiredHash := build.ConfigHash("desired", "config")
 	res := &build.Resources{
 		StatefulSet:  &appsv1.StatefulSet{},

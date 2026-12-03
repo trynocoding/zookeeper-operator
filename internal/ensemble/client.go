@@ -3,6 +3,7 @@ package ensemble
 import (
 	"context"
 	"crypto/sha1" //nolint:gosec // ZooKeeper digest authentication requires SHA-1.
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -27,11 +28,17 @@ const (
 
 // Dial connects to the first reachable member and authenticates with the cluster
 // superuser. endpoints are host:port strings.
-func Dial(ctx context.Context, endpoints []string, superUser string, adminPort int32) (*ZKClient, error) {
+func Dial(ctx context.Context, endpoints []string, superUser string, adminPort int32, tlsConfig *tls.Config) (*ZKClient, error) {
 	if len(endpoints) == 0 {
 		return nil, ErrUnavailable
 	}
-	conn, events, err := zk.Connect(endpoints, dialTimeout, zk.WithLogInfo(false))
+	dial := net.DialTimeout
+	if tlsConfig != nil {
+		dial = func(network, address string, timeout time.Duration) (net.Conn, error) {
+			return tls.DialWithDialer(&net.Dialer{Timeout: timeout}, network, address, tlsConfig)
+		}
+	}
+	conn, events, err := zk.Connect(endpoints, dialTimeout, zk.WithLogInfo(false), zk.WithDialer(dial))
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
 	}
@@ -170,8 +177,11 @@ func parseMember(key, value string) (Member, error) {
 		member.Role = parts[3]
 	}
 	if clientPortText != "" {
-		if _, port, err := net.SplitHostPort(clientPortText); err == nil {
+		if host, port, err := net.SplitHostPort(clientPortText); err == nil {
 			clientPortText = port
+			if !net.ParseIP(host).IsUnspecified() {
+				member.ClientHost = host
+			}
 		}
 		port, err := parsePort(clientPortText)
 		if err != nil {

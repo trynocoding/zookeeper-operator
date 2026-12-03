@@ -22,6 +22,10 @@ build: fmt vet
 test:
 	go test ./...
 
+.PHONY: test-e2e
+test-e2e:
+	bash hack/test-e2e.sh
+
 .PHONY: controller-gen
 controller-gen:
 	@mkdir -p $(LOCALBIN)

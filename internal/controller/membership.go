@@ -133,7 +133,7 @@ func (r *ClusterReconciler) expectedMembership(zk *v1alpha1.ZookeeperCluster, ob
 		want := member(int32(i)+1, zk, r.ClusterDomain)
 		if actual.ID != want.ID || !strings.EqualFold(strings.TrimSuffix(actual.Host, "."), want.Host) ||
 			actual.Role != "participant" || actual.QuorumPort != want.QuorumPort || actual.ElectionPort != want.ElectionPort ||
-			actual.ClientPort != want.ClientPort {
+			actual.ClientPort != want.ClientPort || actual.ClientHost != want.ClientHost {
 			return false
 		}
 	}

@@ -64,6 +64,20 @@ spec:
               validation is performed by the admission webhook so the CRD stays installable
               on Kubernetes versions without CEL cost-budget support.
             properties:
+              clientTLS:
+                description: ClientTLS enables TLS on the client endpoint. Its presence
+                  is immutable.
+                properties:
+                  secretName:
+                    description: |-
+                      SecretName references an immutable TLS Secret in the cluster namespace
+                      with tls.crt, tls.key and ca.crt. Use a new name with the same CA to renew.
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - secretName
+                type: object
               config:
                 default: {}
                 description: Config contains supported zoo.cfg settings.
@@ -238,6 +252,27 @@ spec:
                       tag; digests are not supported.
                     type: string
                 type: object
+              imagePullSecrets:
+                description: ImagePullSecrets are same-namespace credentials used
+                  to pull Pod images.
+                items:
+                  description: |-
+                    LocalObjectReference contains enough information to let you locate the
+                    referenced object inside the same namespace.
+                  properties:
+                    name:
+                      default: ""
+                      description: |-
+                        Name of the referent.
+                        This field is effectively required, but due to backwards compatibility is
+                        allowed to be empty. Instances of this type with an empty value here are
+                        almost certainly wrong.
+                        More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                      type: string
+                  type: object
+                  x-kubernetes-map-type: atomic
+                maxItems: 32
+                type: array
               jvm:
                 default: {}
                 description: JVM controls the ZooKeeper JVM.
@@ -1808,6 +1843,10 @@ spec:
                     type: string
                   client:
                     description: Client is the client Service DNS name and port.
+                    type: string
+                  external:
+                    description: External is a comma-separated list of addresses assigned
+                      to the client LoadBalancer.
                     type: string
                   headless:
                     description: Headless is the headless Service DNS name.

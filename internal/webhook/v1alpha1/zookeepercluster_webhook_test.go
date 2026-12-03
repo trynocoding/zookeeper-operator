@@ -159,6 +159,49 @@ func TestValidateUpdateAllowsScalingPastUserPDBFloor(t *testing.T) {
 	}
 }
 
+func TestClientTLSAdmission(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	plain := validCluster()
+	secure := plain.DeepCopy()
+	secure.Spec.ClientTLS = &zkv1.ClientTLSSpec{SecretName: "zk-tls"}
+	if _, err := validator.ValidateCreate(t.Context(), secure); err != nil {
+		t.Fatalf("valid TLS cluster rejected: %v", err)
+	}
+	for _, change := range [][2]*zkv1.ZookeeperCluster{{plain, secure}, {secure, plain}} {
+		if _, err := validator.ValidateUpdate(t.Context(), change[0], change[1]); !apierrors.IsInvalid(err) {
+			t.Errorf("changing TLS mode must be rejected, got %v", err)
+		}
+	}
+	renewed := secure.DeepCopy()
+	renewed.Spec.ClientTLS.SecretName = "zk-tls-renewed"
+	if _, err := validator.ValidateUpdate(t.Context(), secure, renewed); err != nil {
+		t.Fatalf("TLS Secret renewal rejected: %v", err)
+	}
+	for _, tt := range []struct {
+		name   string
+		mutate func(*zkv1.ZookeeperClusterSpec)
+	}{
+		{"bad Secret name", func(s *zkv1.ZookeeperClusterSpec) { s.ClientTLS.SecretName = "other/ns" }},
+		{"bad pull Secret name", func(s *zkv1.ZookeeperClusterSpec) {
+			s.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "other/ns"}}
+		}},
+		{"AdminServer disabled", func(s *zkv1.ZookeeperClusterSpec) { s.Config.AdminServer.Enabled = boolPtr(false) }},
+		{"metrics uses TLS port", func(s *zkv1.ZookeeperClusterSpec) { s.Config.Metrics.Port = zkv1.SecureClientPort }},
+		{"wildcard plaintext", func(s *zkv1.ZookeeperClusterSpec) { s.Config.Extra = map[string]string{"clientPortAddress": "0.0.0.0"} }},
+		{"TLS downgrade", func(s *zkv1.ZookeeperClusterSpec) {
+			s.JVM.ExtraOptions = []string{"-Dzookeeper.client.portUnification=true"}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			bad := secure.DeepCopy()
+			tt.mutate(&bad.Spec)
+			if _, err := validator.ValidateCreate(t.Context(), bad); !apierrors.IsInvalid(err) {
+				t.Fatalf("invalid TLS cluster accepted: %v", err)
+			}
+		})
+	}
+}
+
 func TestValidateCreateIgnoresDisabledPorts(t *testing.T) {
 	zk := validCluster()
 	zk.Spec.Config.AdminServer.Enabled = boolPtr(false)

@@ -89,7 +89,8 @@ func (r *ClusterReconciler) computeStatus(
 	}
 
 	status.Endpoints = v1alpha1.Endpoints{
-		Client:   fmt.Sprintf("%s.%s.svc.%s:%d", build.ClientServiceName(zk), zk.Namespace, r.ClusterDomain, v1alpha1.DefaultClientPort),
+		Client:   fmt.Sprintf("%s:%d", build.ClientHostname(zk, r.ClusterDomain), zk.Spec.ClientPort()),
+		External: obs.externalClient,
 		Headless: fmt.Sprintf("%s.%s.svc.%s", build.HeadlessServiceName(zk), zk.Namespace, r.ClusterDomain),
 	}
 	if zk.Spec.Config.AdminServer.IsEnabled() {

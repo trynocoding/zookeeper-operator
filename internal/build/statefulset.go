@@ -14,9 +14,10 @@ import (
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 )
 
-// BuildStatefulSet returns the ZooKeeper StatefulSet. replicas is explicit so the
-// controller can scale to zero when spec.operation.stopped is true without mutating spec.
-func BuildStatefulSet(c *v1alpha1.ZookeeperCluster, replicas int32, configHash, superUserDigest string) *appsv1.StatefulSet {
+// BuildStatefulSet uses the planned replica count, which can differ from spec
+// during membership changes and while stopped.
+func BuildStatefulSet(in BuildInput, configHash string) *appsv1.StatefulSet {
+	c := in.Cluster
 	labels := CommonLabels(c)
 	selector := SelectorLabels(c)
 	image := c.Spec.ImageReference()
@@ -126,7 +127,7 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 	}
 
 	ports := []corev1.ContainerPort{
-		{Name: "client", ContainerPort: v1alpha1.DefaultClientPort},
+		{Name: "client", ContainerPort: c.Spec.ClientPort()},
 		{Name: "quorum", ContainerPort: v1alpha1.DefaultQuorumPort},
 		{Name: "election", ContainerPort: v1alpha1.DefaultElectionPort},
 	}
@@ -149,7 +150,7 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 			{Name: "ZOO_DATA_LOG_DIR", Value: dataLogDir(c)},
 			{Name: "ZOO_LOG_DIR", Value: "/logs"},
 			{Name: "ZOO_LOG4J_PROP", Value: c.Spec.Observability.Logging.Level + ",CONSOLE"},
-			{Name: "SERVER_JVMFLAGS", Value: jvmFlags(c, superUserDigest)},
+			{Name: "SERVER_JVMFLAGS", Value: jvmFlags(c, in.SuperUserDigest)},
 		},
 		Resources:       c.Spec.Resources,
 		SecurityContext: containerSecurityContext(),
@@ -167,6 +168,10 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 	zk.StartupProbe = startup
 	zk.LivenessProbe = liveness
 	zk.ReadinessProbe = readiness
+	if c.Spec.ClientTLS != nil {
+		volumes = append(volumes, configureClientTLS(in, &initContainer, &zk, readiness)...)
+		podAnnotations[ClientTLSCAHashAnnotation] = in.ClientTLSCAHash
+	}
 
 	podSpec := corev1.PodSpec{
 		TerminationGracePeriodSeconds: &grace,
@@ -181,9 +186,10 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 		},
 		NodeSelector:              c.Spec.Scheduling.NodeSelector,
 		Tolerations:               c.Spec.Scheduling.Tolerations,
-		Affinity:                  c.Spec.Scheduling.Affinity,
+		Affinity:                  podAffinity(c),
 		TopologySpreadConstraints: c.Spec.Scheduling.TopologySpreadConstraints,
 		PriorityClassName:         c.Spec.Scheduling.PriorityClassName,
+		ImagePullSecrets:          c.Spec.ImagePullSecrets,
 		Containers:                []corev1.Container{zk},
 		InitContainers:            []corev1.Container{initContainer},
 		Volumes:                   volumes,
@@ -208,7 +214,7 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 		},
 		Spec: appsv1.StatefulSetSpec{
 			ServiceName:         HeadlessServiceName(c),
-			Replicas:            ptr(replicas),
+			Replicas:            ptr(in.Replicas),
 			PodManagementPolicy: appsv1.ParallelPodManagement,
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
 				Type: appsv1.OnDeleteStatefulSetStrategyType,
@@ -218,6 +224,21 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 			VolumeClaimTemplates: pvcs,
 		},
 	}
+}
+
+func podAffinity(c *v1alpha1.ZookeeperCluster) *corev1.Affinity {
+	if c.Spec.Scheduling.Affinity != nil {
+		return c.Spec.Scheduling.Affinity
+	}
+	return &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
+		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
+			Weight: 100,
+			PodAffinityTerm: corev1.PodAffinityTerm{
+				TopologyKey:   corev1.LabelHostname,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: SelectorLabels(c)},
+			},
+		}},
+	}}
 }
 
 func storageVolumes(c *v1alpha1.ZookeeperCluster) ([]corev1.Volume, []corev1.PersistentVolumeClaim) {
