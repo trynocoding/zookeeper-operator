@@ -1,0 +1,45 @@
+# 场景：关闭 AdminServer，只保留 4lw 运维通道。
+# 覆盖：adminServer.enabled=false、fourLetterWordWhitelist、4lw 探针回退。
+#
+# 注意：
+#   - AdminServer 关闭后，readiness 探针和 Operator 的状态观测改用 4lw。
+#   - 白名单必须至少包含 ruok 和 srvr，否则渲染 zoo.cfg 会失败。
+#   - 这里额外保留 mntr 和 stat，方便手工排查。生产环境按需收紧。
+#   - metrics provider 不依赖 AdminServer，7000 端口仍然可用。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-4lw
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  config:
+    adminServer:
+      enabled: false
+    metrics:
+      enabled: true
+      port: 7000
+    fourLetterWordWhitelist:
+      - ruok
+      - srvr
+      - mntr
+      - stat
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi

@@ -1,0 +1,40 @@
+# 场景：关闭 discovery ConfigMap 和 ZooKeeper 内置 Prometheus metrics。
+# 覆盖：discovery.enabled=false、config.metrics.enabled=false。
+#
+# 注意：
+#   - metrics Service 仍然会创建，但配置的 metrics 端口没有监听。
+#   - 没有 discovery ConfigMap，客户端需要自己拼连接串，或者从 status.endpoints 读取。
+#   - 这个场景依赖 config.metrics.enabled / discovery.enabled 能保留显式 false；
+#     旧版本 Operator 在添加 finalizer 时会把它重置为 true。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-minimal
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  config:
+    metrics:
+      enabled: false
+
+  discovery:
+    enabled: false
+
+  storage:
+    data:
+      size: 5Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

@@ -1,0 +1,37 @@
+# 场景：临时冻结调谐，用于排障或变更窗口。
+# 覆盖：operation.paused=true。
+#
+# 注意：
+#   - 对已有集群有效。直接创建一个 paused 的新 CR 不会生成 StatefulSet 和 Service。
+#   - 暂停期间 Operator 不修改子资源，但仍会更新 status 中的 conditions。
+#   - 恢复：
+#       kubectl patch zk zk-paused --type merge -p '{"spec":{"operation":{"paused":false}}}'
+#   - paused 和 stopped 不能同时为 true。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-paused
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+  operation:
+    paused: true

@@ -1,0 +1,42 @@
+# 场景：计划性停机，保留数据和集群元信息。
+# 覆盖：operation.stopped=true、恢复记录、持久卷要求。
+#
+# 行为：
+#   - Operator 先记录已提交的成员集合和 ZooKeeper 配置版本，再缩到 0。
+#   - PVC、discovery ConfigMap、superuser Secret 都保留。
+#   - 恢复时先按记录的成员启动，形成 quorum 后再调谐新的 spec.replicas。
+#
+# 注意：
+#   - 对已有集群有效。直接创建一个 stopped 的新 CR 不会生成 StatefulSet。
+#   - 数据卷和事务日志卷都必须是持久卷，不能是 ephemeral。
+#   - 恢复：
+#       kubectl patch zk zk-stopped --type merge -p '{"spec":{"operation":{"stopped":false}}}'
+#   - paused 和 stopped 不能同时为 true。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-stopped
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+  operation:
+    stopped: true

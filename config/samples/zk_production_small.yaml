@@ -1,0 +1,86 @@
+# 场景：资源受限的测试集群上的生产倾向配置。
+# 与 zk_production.yaml 字段结构相同，副本、存储和资源缩小到 3 节点 / 2Gi + 1Gi。
+# 覆盖：独立事务日志卷、PDB、固定 JVM 堆、Pod 标签与注解、拓扑软打散。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-prod-small
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  config:
+    tickTime: 2000
+    initLimit: 10
+    syncLimit: 5
+    maxClientCnxns: 200
+    globalOutstandingLimit: 2000
+    snapCount: 100000
+    preAllocSize: 65536
+    autopurge:
+      snapRetainCount: 5
+      purgeInterval: 12h
+    adminServer:
+      enabled: true
+      port: 8080
+    metrics:
+      enabled: true
+      port: 7000
+    fourLetterWordWhitelist:
+      - ruok
+      - srvr
+      - mntr
+
+  storage:
+    data:
+      size: 2Gi
+      storageClassName: local-path
+      accessModes:
+        - ReadWriteOnce
+      reclaimPolicy: Retain
+    transactionLog:
+      size: 1Gi
+      storageClassName: local-path
+      accessModes:
+        - ReadWriteOnce
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+  jvm:
+    heapSize: 512Mi
+
+  scheduling:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: zookeeper
+            app.kubernetes.io/instance: zk-prod-small
+    terminationGracePeriodSeconds: 120
+
+  podMetadata:
+    labels:
+      team: data-platform
+    annotations:
+      example.com/owner: data-platform
+
+  disruptionBudget:
+    minAvailable: 2
+
+  upgrade:
+    strategy: RollingUpdate
+  discovery:
+    enabled: true

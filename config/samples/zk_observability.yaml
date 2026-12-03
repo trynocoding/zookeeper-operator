@@ -1,0 +1,57 @@
+# 场景：自定义 AdminServer / metrics 端口，开启 JSON 日志和 Prometheus 抓取注解。
+# 覆盖：adminServer.port、metrics.port、observability.logging、podMetadata.annotations。
+#
+# 注意：
+#   - 端口不能是 2181、2888、3888，AdminServer 和 metrics 也不能同端口。
+#   - metrics Service 的名称是 <name>-metrics，端口跟着 config.metrics.port 走。
+#   - ServiceMonitor 和 PrometheusRule 还没有实现，打开会被 webhook 拒绝。
+#   - logging.format=json 是 logback pattern 的近似，不做字段转义；消息里出现引号
+#     或换行时可能不是合法 JSON。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-obs
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  config:
+    adminServer:
+      enabled: true
+      port: 18081
+    metrics:
+      enabled: true
+      port: 7001
+    fourLetterWordWhitelist:
+      - ruok
+      - srvr
+      - mntr
+
+  observability:
+    logging:
+      level: INFO
+      format: json
+
+  podMetadata:
+    annotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "7001"
+      prometheus.io/path: /metrics
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi

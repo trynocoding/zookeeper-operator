@@ -1,0 +1,70 @@
+# 场景：多可用区部署。zone 必须打散，hostname 尽量打散。
+# 覆盖：nodeSelector、tolerations、podAntiAffinity、topologySpreadConstraints、
+#       terminationGracePeriodSeconds。
+#
+# 注意：
+#   - topology.kubernetes.io/zone 要求节点已经打上 zone 标签。没有 zone 标签时，
+#     这个约束不会按预期工作，删掉它或改成 ScheduleAnyway。
+#   - podAntiAffinity 用的是 preferred，节点不够时仍然可以调度；如果想强制反亲和，
+#     改成 requiredDuringSchedulingIgnoredDuringExecution，但要先确认节点数量。
+#   - 调度约束只影响 Pod 放在哪里，不改变 quorum 和滚动规则。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-zoned
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  scheduling:
+    nodeSelector:
+      kubernetes.io/os: linux
+    tolerations:
+      - key: dedicated
+        operator: Equal
+        value: zookeeper
+        effect: NoSchedule
+    affinity:
+      podAntiAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: zookeeper
+                  app.kubernetes.io/instance: zk-zoned
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: DoNotSchedule
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: zookeeper
+            app.kubernetes.io/instance: zk-zoned
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: zookeeper
+            app.kubernetes.io/instance: zk-zoned
+    terminationGracePeriodSeconds: 120
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi

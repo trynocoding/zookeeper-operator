@@ -1,0 +1,94 @@
+# 场景：5 节点、生产倾向的配置。
+# 覆盖：独立事务日志卷、固定 JVM 堆和额外参数、PDB 下限、Pod 标签与注解、拓扑软打散。
+# 注意：5 副本 × (20Gi 数据 + 10Gi 日志) = 150Gi，local-path 需要足够磁盘；
+#       容量不够时调小 size，或换成可动态供给的 StorageClass。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-prod
+  namespace: default
+spec:
+  replicas: 5
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  config:
+    tickTime: 2000
+    initLimit: 10
+    syncLimit: 5
+    maxClientCnxns: 200
+    globalOutstandingLimit: 2000
+    snapCount: 100000
+    preAllocSize: 65536
+    autopurge:
+      snapRetainCount: 5
+      purgeInterval: 12h
+    adminServer:
+      enabled: true
+      port: 8080
+    metrics:
+      enabled: true
+      port: 7000
+    fourLetterWordWhitelist:
+      - ruok
+      - srvr
+      - mntr
+
+  storage:
+    data:
+      size: 20Gi
+      storageClassName: local-path
+      accessModes:
+        - ReadWriteOnce
+      reclaimPolicy: Retain
+    # 事务日志单独放一个卷，对应 dataLogDir=/datalog。
+    transactionLog:
+      size: 10Gi
+      storageClassName: local-path
+      accessModes:
+        - ReadWriteOnce
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+
+  # 每个元素是一个 JVM 参数，不能含空白，也不能覆盖 skipACL/superDigest。
+  jvm:
+    heapSize: 2Gi
+    extraOptions:
+      - -XX:+HeapDumpOnOutOfMemoryError
+      - -XX:HeapDumpPath=/data/heapdump.hprof
+
+  scheduling:
+    topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app.kubernetes.io/name: zookeeper
+            app.kubernetes.io/instance: zk-prod
+    terminationGracePeriodSeconds: 120
+
+  podMetadata:
+    labels:
+      team: data-platform
+    annotations:
+      example.com/owner: data-platform
+
+  # 5 节点的 quorum 是 3。这里显式写出，Operator 在过渡期只会把下限调高，
+  # 不会低于 quorum。
+  disruptionBudget:
+    minAvailable: 3
+
+  upgrade:
+    strategy: RollingUpdate
+  discovery:
+    enabled: true

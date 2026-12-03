@@ -1,0 +1,60 @@
+# 场景：调 ZooKeeper 自身参数，演示 config.extra 的用法。
+# 覆盖：tickTime、initLimit、syncLimit、maxClientCnxns、globalOutstandingLimit、
+#       snapCount、preAllocSize、autopurge、config.extra。
+#
+# 注意：
+#   - 这些值是示例，不是通用推荐。按自己的会话数、延迟和磁盘调整。
+#   - maxClientCnxns: 0 表示不限制单 IP 连接数，方便压测，生产环境要配合网络策略。
+#   - autopurge.purgeInterval 必须是整小时；写 0 表示关闭自动清理。
+#   - config.extra 不能覆盖 dataDir、clientPort、server.*、metricsProvider.* 等保留键。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-tuned
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  config:
+    tickTime: 1000
+    initLimit: 20
+    syncLimit: 10
+    maxClientCnxns: 0
+    globalOutstandingLimit: 5000
+    snapCount: 50000
+    preAllocSize: 131072
+    autopurge:
+      snapRetainCount: 5
+      purgeInterval: 12h
+    adminServer:
+      enabled: true
+      port: 8080
+    metrics:
+      enabled: true
+      port: 7000
+    fourLetterWordWhitelist:
+      - ruok
+      - srvr
+      - mntr
+    extra:
+      minSessionTimeout: "4000"
+      maxSessionTimeout: "40000"
+      fsync.warningthresholdms: "1000"
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi

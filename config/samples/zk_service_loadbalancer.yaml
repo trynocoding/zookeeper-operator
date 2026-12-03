@@ -1,0 +1,42 @@
+# 场景：把客户端端口暴露到集群外。
+# 覆盖：services.client.type=LoadBalancer、Service 注解、AdminServer 保持 ClusterIP。
+#
+# 注意：
+#   - client Service 只暴露 2181；headless Service 仍然只在集群内可用。
+#   - AdminServer Service 只能是 ClusterIP，不能通过 CR 改类型。
+#   - 云厂商的负载均衡器需要能处理 ZooKeeper 的长连接。空闲超时太短会导致会话断开，
+#     健康检查也不要只做 TCP 端口探测。
+#   - external-dns 注解只是示例，集群里没装 external-dns 时会被忽略。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-lb
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  services:
+    client:
+      type: LoadBalancer
+      annotations:
+        external-dns.alpha.kubernetes.io/hostname: zk-lb.example.com
+    admin:
+      type: ClusterIP
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi

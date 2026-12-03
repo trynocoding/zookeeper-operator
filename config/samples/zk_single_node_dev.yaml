@@ -1,0 +1,49 @@
+# 场景：单节点开发 / 演示环境。
+# 覆盖：ephemeral 数据卷、最小堆、单节点 PDB 行为。
+# 注意：
+#   - 单节点没有 quorum 余量，任何 Pod 重启都会短暂失去服务。
+#   - 升级时必须加注解 zookeeper.operator.io/allow-downtime-restart=true，否则会一直等待。
+#   - 生成的 PDB minAvailable=1，节点 drain 会被阻止，这是 quorum 保护的一部分。
+#   - ephemeral 使用 emptyDir，Pod 重建即丢数据，不能搭配 operation.stopped。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-dev
+  namespace: default
+spec:
+  replicas: 1
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  config:
+    autopurge:
+      snapRetainCount: 1
+      purgeInterval: 1h
+    adminServer:
+      enabled: true
+      port: 8080
+    metrics:
+      enabled: true
+      port: 7000
+
+  storage:
+    data:
+      # ephemeral 时 size 只作为 emptyDir 的 sizeLimit。
+      size: 2Gi
+      ephemeral: true
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  jvm:
+    heapSize: 256Mi
+
+  upgrade:
+    strategy: RollingUpdate

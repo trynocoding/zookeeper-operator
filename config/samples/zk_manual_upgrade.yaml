@@ -1,0 +1,40 @@
+# 场景：手动审批的滚动升级。
+# 覆盖：upgrade.strategy=Manual、planHash、approve-upgrade 注解。
+#
+# 使用步骤：
+#   1. kubectl apply -f config/samples/zk_manual_upgrade.yaml
+#   2. 修改 image.tag 或 config 字段，Operator 不会立即滚动。
+#   3. 查看待审批的计划：
+#        kubectl get zk zk-manual -o jsonpath='{.status.operation.phase} {.status.operation.planHash}{"\n"}'
+#   4. 按显示的 hash 批准：
+#        kubectl annotate zk zk-manual \
+#          zookeeper.operator.io/approve-upgrade=<planHash> --overwrite
+#   5. 再次修改 spec 会生成新的 hash，需要重新批准。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-manual
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Retain
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi
+
+  upgrade:
+    strategy: Manual

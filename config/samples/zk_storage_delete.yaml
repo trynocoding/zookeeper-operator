@@ -1,0 +1,38 @@
+# 场景：删除集群时连同 PVC 一起清理，适合临时环境。
+# 覆盖：storage.data.reclaimPolicy=Delete、transactionLog.reclaimPolicy=Delete。
+#
+# 注意：
+#   - reclaimPolicy 只在删除 CR 时生效。缩容仍然保留被移除成员的 PVC。
+#   - Operator 只删除带当前 CR UID 标签、且归属可验证的 PVC；没有标签的旧卷会保留，
+#     并发出 Warning Event。
+#   - 删除 PVC 后 PV 是否删除取决于 StorageClass 的 reclaimPolicy，不由此字段决定。
+#   - 这个示例会删数据。不要在需要保留数据的集群上直接用。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-cleanup
+  namespace: default
+spec:
+  replicas: 3
+  image:
+    repository: zookeeper
+    tag: "3.9.7"
+    pullPolicy: IfNotPresent
+
+  storage:
+    data:
+      size: 10Gi
+      storageClassName: local-path
+      reclaimPolicy: Delete
+    transactionLog:
+      size: 5Gi
+      storageClassName: local-path
+      reclaimPolicy: Delete
+
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: "2"
+      memory: 2Gi

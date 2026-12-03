@@ -1,3 +1,6 @@
+# 场景：3 节点最小可用集群。
+# 数据卷使用 local-path，适合 kind / k3s / 单机测试环境。
+# 生产环境请参考 zk_production.yaml。
 apiVersion: zookeeper.operator.io/v1alpha1
 kind: ZookeeperCluster
 metadata:
