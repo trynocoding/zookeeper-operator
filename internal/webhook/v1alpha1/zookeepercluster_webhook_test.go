@@ -149,15 +149,24 @@ func TestValidateCreateRejectsPausedAndStopped(t *testing.T) {
 	}
 }
 
-func TestValidateCreateRejectsPDBBelowQuorum(t *testing.T) {
-	zk := validCluster()
-	zk.Spec.DisruptionBudget.MinAvailable = int32Ptr(1)
-	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
-		t.Fatal("expected PDB below quorum to be rejected")
+func TestValidateUpdateAllowsScalingPastUserPDBFloor(t *testing.T) {
+	old := validCluster()
+	old.Spec.DisruptionBudget.MinAvailable = int32Ptr(2)
+	next := old.DeepCopy()
+	next.Spec.Replicas = 5
+	if _, err := (&ZookeeperClusterValidator{}).ValidateUpdate(context.Background(), old, next); err != nil {
+		t.Fatalf("a user floor must not block scaling when the effective PDB still protects quorum: %v", err)
 	}
-	zk.Spec.DisruptionBudget.MinAvailable = int32Ptr(2)
-	if errs := validateSpec(&zk.Spec); len(errs) != 0 {
-		t.Fatalf("PDB at quorum rejected: %v", errs)
+}
+
+func TestValidateCreateIgnoresDisabledPorts(t *testing.T) {
+	zk := validCluster()
+	zk.Spec.Config.AdminServer.Enabled = boolPtr(false)
+	zk.Spec.Config.AdminServer.Port = zkv1.DefaultClientPort
+	zk.Spec.Config.Metrics.Enabled = boolPtr(false)
+	zk.Spec.Config.Metrics.Port = zkv1.DefaultClientPort
+	if _, err := (&ZookeeperClusterValidator{}).ValidateCreate(context.Background(), zk); err != nil {
+		t.Fatalf("disabled ports should not participate in collision checks: %v", err)
 	}
 }
 

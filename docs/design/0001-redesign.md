@@ -337,10 +337,10 @@ zk    3/3    3         zk-0    3.9.3    5m
   - `config.extra` 保留键与属性语法（复用 `RenderZooCfg` 的校验）；
   - `jvm.extraOptions` 不得覆盖 skipACL / superDigest；
   - ServiceMonitor / PrometheusRule 未实现时拒绝；
-  - `paused` 与 `stopped` 互斥，`stopped` 要求持久卷，PDB 下限不低于 quorum，AdminServer Service 必须为 ClusterIP；
+  - `paused` 与 `stopped` 互斥，`stopped` 要求持久卷，AdminServer Service 必须为 ClusterIP。PDB 用户下限由 CRD 校验为正数，经过调谐取用户下限与 quorum 安全下限的较大值；
   - 存储容量、访问模式、卷模式、存储类、事务日志卷布局创建后不可变（更新时比较 old/new）。
 - **metadata-only 更新**（finalizer、审批注解）不重复校验旧 spec，避免历史对象无法删除或审批。
-- **证书与可用性**：`hack/webhook-certs.sh` 生成自签 CA 与服务端证书，不依赖 cert-manager；`failurePolicy: Fail`，证书缺失或服务不可用时 CR 写入被拒绝而不是绕过校验。
+- **证书与可用性**：`hack/webhook-certs.sh` 首次生成自签 CA 与服务端证书，部署复用已有证书，服务端证书可在同一 CA 下续期；CA 迁移必须先建立新旧 CA 的重叠信任。`failurePolicy: Fail`，证书缺失或服务不可用时 CR 写入被拒绝而不是绕过校验。
 - **暂未启用**：偶数副本 warning、镜像 tag 支持矩阵校验（后续里程碑）。
 - **不写回 spec**：这是硬性约束，代码评审必须拒绝任何 `client.Update(ctx, cr)` 修改 spec 的写法。
 

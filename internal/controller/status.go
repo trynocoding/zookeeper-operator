@@ -91,7 +91,9 @@ func (r *ClusterReconciler) computeStatus(
 	status.Endpoints = v1alpha1.Endpoints{
 		Client:   fmt.Sprintf("%s.%s.svc.%s:%d", build.ClientServiceName(zk), zk.Namespace, r.ClusterDomain, v1alpha1.DefaultClientPort),
 		Headless: fmt.Sprintf("%s.%s.svc.%s", build.HeadlessServiceName(zk), zk.Namespace, r.ClusterDomain),
-		Admin:    fmt.Sprintf("%s.%s.svc.%s:%d", build.AdminServiceName(zk), zk.Namespace, r.ClusterDomain, zk.Spec.Config.AdminServer.Port),
+	}
+	if zk.Spec.Config.AdminServer.IsEnabled() {
+		status.Endpoints.Admin = fmt.Sprintf("%s.%s.svc.%s:%d", build.AdminServiceName(zk), zk.Namespace, r.ClusterDomain, zk.Spec.Config.AdminServer.Port)
 	}
 	if res != nil && res.Discovery != nil {
 		status.Discovery = v1alpha1.DiscoveryStatus{

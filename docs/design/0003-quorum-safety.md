@@ -74,7 +74,7 @@ PDB 状态异步更新，不能替代 ZooKeeper 的运行时仲裁检查。
 
 | 领域 | 修复后的契约 |
 |---|---|
-| CRD 准入 | 静态 schema（类型、枚举、范围、长度、容量）由 CRD OpenAPI 约束承载；跨字段与不可变校验由 validating webhook 执行，不使用 CEL。PVC 模板中的容量、存储类、访问模式、卷模式和持久化布局创建后保持不变。仅支持文件系统卷。校验启用端口之间的冲突、运维开关组合、PDB 覆盖值及未实现的监控开关。保留配置键和值必须经过验证与转义，避免覆盖渲染器管理的 ZooKeeper 属性。`metadata.name` 必须是 DNS-1035 label 且不超过 54 字符；`jvm.extraOptions` 每个元素必须是一个不含空白的参数，拒绝信息不回显值。webhook 不可用时按 `failurePolicy: Fail` 拒绝写入。 |
+| CRD 准入 | 静态 schema（类型、枚举、范围、长度、容量）由 CRD OpenAPI 约束承载；跨字段与不可变校验由 validating webhook 执行，不使用 CEL。PVC 模板中的容量、存储类、访问模式、卷模式和持久化布局创建后保持不变。仅支持文件系统卷。校验启用端口之间的冲突、运维开关组合及未实现的监控开关；PDB 用户下限由 CRD 校验为正数，调谐时只能提高安全下限。保留配置键和值必须经过验证与转义，避免覆盖渲染器管理的 ZooKeeper 属性。`metadata.name` 必须是 DNS-1035 label 且不超过 54 字符；`jvm.extraOptions` 每个元素必须是一个不含空白的参数，拒绝信息不回显值。webhook 不可用时按 `failurePolicy: Fail` 拒绝写入。 |
 | 子资源应用 | 先校验已存在对象的控制者 UID，在确认控制权后才能强制 SSA。无主同名对象报告冲突，接管应为显式操作。保留运行中的静态配置时，仅用校验后的配置内容和 Operator 管理的字段构造 Apply 请求，不提交读出的对象。遇到静态配置错误时，在工作负载资源写入前拒绝。 |
 | 删除与保留 | StatefulSet 和 Pod 删除遵循实际所有者链。PVC 使用稳定、可验证的 CR 归属记录和删除 UID 前置条件，同名、标签前缀及历史卷不足以授权删除。旧 PVC 的身份无法证实则保留并报告。缩容继续保留 PVC；扩容前遇到目标 ordinal 已有 PVC 时，即使是旧 StatefulSet，也必须确认该卷已标记当前 CR UID。 |
 | 管理身份 | 同 namespace 的凭据归属必须可验证。监听凭据事件，记录正在使用的凭据版本。丢失或被修改时报告明确条件，等待恢复原凭据。计划轮换需要独立协议，避免凭据变化与成员操作交叉。命名空间作用域部署使用相应范围的 RBAC。AdminServer 默认保留在集群内部。 |
@@ -92,7 +92,7 @@ PDB 状态异步更新，不能替代 ZooKeeper 的运行时仲裁检查。
 | 等待手动审批期间执行 Eviction，同时在线修改 AdminServer 端口 | 替代 Pod 加载旧 revision。审批后先按正在运行的端口观测，再按顺序完成滚动。 |
 | 只有两名在线投票者和一个 Ready 非投票 Pod | Operator 保留投票者。不可用期间条件持续反映当前故障。 |
 | StatefulSet 同名归属冲突，PVC 名称与标签相同 | 外部对象 UID、资源内容和数据保持。仅删除明确属于测试 CR 的对象。 |
-| 修改不可变卷字段、配置保留键或 PDB 下限 | API 明确拒绝非法变更。已有 StatefulSet 和 PDB 保持原值。 |
+| 修改不可变卷字段、配置保留键或 PDB 下限 | API 拒绝非法存储、保留键和小于 1 的 PDB 用户下限。正数下限可以随扩缩容提交，但直接修改 CR 与 `/scale` 都不能降低实际 PDB 的安全下限。 |
 | 3 个 Pod Ready，只有 2 个投票者同步 | PDB `minAvailable=3`，drain/Eviction 被阻止；不驱逐已同步投票者。 |
 | 3 个投票成员仅 1 个 Ready，另外的运行中 Pod 仍可能投票 | Eviction API 拒绝驱逐运行中的 NotReady Pod，即使 `disruptionsAllowed=0`。 |
 | 坏镜像升级后一个旧 Pod 短暂 Waiting，再把 CR 改回旧镜像 | 不用未验证的新版替换旧 Pod；旧 revision 在 serving 投票者上时可重新发布，故障 Pod 可定向重启为旧镜像；Manual 需新审批 hash。 |

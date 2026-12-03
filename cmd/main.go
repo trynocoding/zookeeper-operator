@@ -96,7 +96,7 @@ func main() {
 		logger.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("webhook", mgr.GetWebhookServer().StartedChecker()); err != nil {
 		logger.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}

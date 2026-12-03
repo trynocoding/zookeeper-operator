@@ -125,18 +125,23 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 		SecurityContext: containerSecurityContext(),
 	}
 
+	ports := []corev1.ContainerPort{
+		{Name: "client", ContainerPort: v1alpha1.DefaultClientPort},
+		{Name: "quorum", ContainerPort: v1alpha1.DefaultQuorumPort},
+		{Name: "election", ContainerPort: v1alpha1.DefaultElectionPort},
+	}
+	if c.Spec.Config.AdminServer.IsEnabled() {
+		ports = append(ports, corev1.ContainerPort{Name: "admin", ContainerPort: c.Spec.Config.AdminServer.Port})
+	}
+	if c.Spec.Config.Metrics.IsEnabled() {
+		ports = append(ports, corev1.ContainerPort{Name: "metrics", ContainerPort: c.Spec.Config.Metrics.Port})
+	}
 	zk := corev1.Container{
 		Name:            ZookeeperContainerName,
 		Image:           image,
 		ImagePullPolicy: c.Spec.Image.PullPolicy,
 		Args:            []string{"zkServer.sh", "--config", "/data/conf", "start-foreground"},
-		Ports: []corev1.ContainerPort{
-			{Name: "client", ContainerPort: v1alpha1.DefaultClientPort},
-			{Name: "quorum", ContainerPort: v1alpha1.DefaultQuorumPort},
-			{Name: "election", ContainerPort: v1alpha1.DefaultElectionPort},
-			{Name: "admin", ContainerPort: c.Spec.Config.AdminServer.Port},
-			{Name: "metrics", ContainerPort: c.Spec.Config.Metrics.Port},
-		},
+		Ports:           ports,
 		Env: []corev1.EnvVar{
 			{Name: "ZOO_CONF_DIR", Value: "/data/conf"},
 			{Name: "ZOOCFGDIR", Value: "/data/conf"},

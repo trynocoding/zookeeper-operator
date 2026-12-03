@@ -1,5 +1,9 @@
 # Repository Guidelines
 
+## Project Stage
+
+The operator is in development and has not been released. Unless explicitly requested, do not add or require upgrade, migration, or backward-compatibility paths for earlier operator builds, CRD schemas, or development installations. Validate the current branch from a clean installation. This does not remove the ZooKeeper rolling-upgrade and data-retention behavior the operator explicitly supports.
+
 ## Project Structure
 
 - `cmd/main.go` starts the operator manager. `api/v1alpha1/` defines the `ZookeeperCluster` API, Kubebuilder markers, and generated deepcopy code.
