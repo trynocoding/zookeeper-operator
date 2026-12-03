@@ -115,18 +115,6 @@ func TestCheckBootstrapPVCsRejectsOutOfRangeRecovery(t *testing.T) {
 	}
 }
 
-func scaleUpSTS(withUID bool) *appsv1.StatefulSet {
-	labels := map[string]string{"app.kubernetes.io/name": "zookeeper"}
-	if withUID {
-		labels[build.ClusterUIDLabel] = "cluster-uid"
-	}
-	return &appsv1.StatefulSet{Spec: appsv1.StatefulSetSpec{
-		VolumeClaimTemplates: []corev1.PersistentVolumeClaim{{
-			ObjectMeta: metav1.ObjectMeta{Name: build.DataVolumeName, Labels: labels},
-		}},
-	}}
-}
-
 func TestCheckScaleUpPVCs(t *testing.T) {
 	ctx := context.Background()
 	zk := testZk(4)
@@ -136,16 +124,14 @@ func TestCheckScaleUpPVCs(t *testing.T) {
 
 	for _, tt := range []struct {
 		name    string
-		sts     *appsv1.StatefulSet
 		pvc     *corev1.PersistentVolumeClaim
 		wantErr bool
 	}{
-		{name: "missing PVC is created by the StatefulSet", sts: scaleUpSTS(true)},
-		{name: "owned PVC is reused", sts: scaleUpSTS(true), pvc: ownedClaim("data-zk-3", zk.Namespace, labels)},
-		{name: "unlabeled PVC is foreign", sts: scaleUpSTS(true), pvc: ownedClaim("data-zk-3", zk.Namespace, map[string]string{}), wantErr: true},
+		{name: "missing PVC is created by the StatefulSet"},
+		{name: "owned PVC is reused", pvc: ownedClaim("data-zk-3", zk.Namespace, labels)},
+		{name: "unlabeled PVC is foreign", pvc: ownedClaim("data-zk-3", zk.Namespace, nil), wantErr: true},
 		{
 			name: "different cluster UID is foreign",
-			sts:  scaleUpSTS(true),
 			pvc: ownedClaim("data-zk-3", zk.Namespace, func() map[string]string {
 				l := build.VolumeClaimLabels(zk)
 				l[build.ClusterUIDLabel] = "other-uid"
@@ -153,9 +139,6 @@ func TestCheckScaleUpPVCs(t *testing.T) {
 			}()),
 			wantErr: true,
 		},
-		{name: "legacy template allows creating a missing PVC", sts: scaleUpSTS(false)},
-		{name: "legacy template rejects an unlabeled PVC", sts: scaleUpSTS(false), pvc: ownedClaim("data-zk-3", zk.Namespace, nil), wantErr: true},
-		{name: "legacy template accepts a confirmed PVC", sts: scaleUpSTS(false), pvc: ownedClaim("data-zk-3", zk.Namespace, labels)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			builder := fake.NewClientBuilder().WithScheme(testScheme(t))
@@ -163,7 +146,7 @@ func TestCheckScaleUpPVCs(t *testing.T) {
 				builder = builder.WithObjects(tt.pvc)
 			}
 			r := &ClusterReconciler{Client: builder.Build()}
-			err := r.checkScaleUpPVCs(ctx, zk, tt.sts, 3, 4)
+			err := r.checkScaleUpPVCs(ctx, zk, build.BuildStatefulSet(zk, 3, "hash", ""), 3, 4)
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("error = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -183,41 +166,8 @@ func TestCheckScaleUpPVCsRejectsTerminatingPVC(t *testing.T) {
 	pvc.DeletionTimestamp = &now
 	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(pvc).Build()
 	r := &ClusterReconciler{Client: kube}
-	if err := r.checkScaleUpPVCs(ctx, zk, scaleUpSTS(true), 3, 4); err == nil {
+	if err := r.checkScaleUpPVCs(ctx, zk, build.BuildStatefulSet(zk, 3, "hash", ""), 3, 4); err == nil {
 		t.Fatal("a terminating PVC must block scale-up")
-	}
-}
-
-func TestKeepRunningRevisionRecreatesMissingConfigMap(t *testing.T) {
-	zk := testZk(3)
-	zk.UID = "cluster-uid"
-	kube := fake.NewClientBuilder().WithScheme(testScheme(t)).Build()
-	r := &ClusterReconciler{Client: kube}
-
-	sts := testSts(3)
-	sts.Spec.Template = corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-		build.RevisionAnnotation:   "rev-1",
-		build.ConfigHashAnnotation: "hash-1",
-	}}}
-	res := &build.Resources{
-		ConfigMap: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: build.ConfigMapName(zk), Namespace: zk.Namespace},
-			Data:       map[string]string{"zoo.cfg": "desired", "logback.xml": "desired"},
-		},
-		StatefulSet:  &appsv1.StatefulSet{},
-		StaticConfig: &corev1.ConfigMap{},
-	}
-	if err := r.keepRunningRevision(context.Background(), zk, sts, res, false); err != nil {
-		t.Fatalf("a missing ConfigMap must not block reconciliation: %v", err)
-	}
-	if res.ConfigMap.Data["zoo.cfg"] != "desired" {
-		t.Fatalf("desired config was not kept: %+v", res.ConfigMap.Data)
-	}
-	if got := res.StatefulSet.Spec.Template.Annotations[build.ConfigHashAnnotation]; got != "hash-1" {
-		t.Fatalf("config hash = %q, want the running revision's hash", got)
-	}
-	if res.StaticConfig != nil {
-		t.Fatal("a template without a static-config volume must not publish a static ConfigMap")
 	}
 }
 
@@ -227,28 +177,12 @@ func TestKeepRunningRevisionRebuildsPinnedStaticConfig(t *testing.T) {
 	zooCfg := "tickTime=2000\n"
 	logback := "<logback/>"
 	hash := build.ConfigHash(zooCfg, logback)
-	sts := testSts(3)
+	sts := build.BuildStatefulSet(zk, 3, hash, "")
 	staticName := build.StaticConfigMapName(zk, hash)
-	sts.Spec.Template = corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-			build.RevisionAnnotation:   "rev-1",
-			build.ConfigHashAnnotation: hash,
-		}},
-		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
-			Name: build.StaticConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: staticName},
-			}},
-		}}},
-	}
 	res := &build.Resources{
-		ConfigMap: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: build.ConfigMapName(zk), Namespace: zk.Namespace},
-			Data:       map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback},
-		},
 		StatefulSet:  &appsv1.StatefulSet{},
 		ConfigHash:   hash,
-		StaticConfig: &corev1.ConfigMap{},
+		StaticConfig: build.StaticConfigMap(zk, hash, zooCfg, logback),
 	}
 	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithScheme(testScheme(t)).Build()}
 	if err := r.keepRunningRevision(context.Background(), zk, sts, res, false); err != nil {
@@ -269,20 +203,8 @@ func TestKeepRunningRevisionUsesExistingPinnedStaticConfig(t *testing.T) {
 	zooCfg := "tickTime=2000\n"
 	logback := "<logback/>"
 	hash := build.ConfigHash(zooCfg, logback)
-	sts := testSts(3)
+	sts := build.BuildStatefulSet(zk, 3, hash, "")
 	staticName := build.StaticConfigMapName(zk, hash)
-	sts.Spec.Template = corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-			build.RevisionAnnotation:   "rev-1",
-			build.ConfigHashAnnotation: hash,
-		}},
-		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
-			Name: build.StaticConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: staticName},
-			}},
-		}}},
-	}
 	controller := true
 	static := &corev1.ConfigMap{
 		ObjectMeta: metav1.ObjectMeta{
@@ -293,18 +215,19 @@ func TestKeepRunningRevisionUsesExistingPinnedStaticConfig(t *testing.T) {
 		Immutable: boolPtr(true),
 		Data:      map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback, "other-key": "not-managed"},
 	}
+	desiredCfg := "tickTime=3000\n"
+	desiredHash := build.ConfigHash(desiredCfg, logback)
 	res := &build.Resources{
-		ConfigMap: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: build.ConfigMapName(zk), Namespace: zk.Namespace},
-			Data:       map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback},
-		},
-		StatefulSet:  &appsv1.StatefulSet{},
-		ConfigHash:   hash,
-		StaticConfig: &corev1.ConfigMap{},
+		StatefulSet:  build.BuildStatefulSet(zk, 4, desiredHash, ""),
+		ConfigHash:   desiredHash,
+		StaticConfig: build.StaticConfigMap(zk, desiredHash, desiredCfg, logback),
 	}
 	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(static).Build()}
 	if err := r.keepRunningRevision(context.Background(), zk, sts, res, false); err != nil {
 		t.Fatalf("existing static ConfigMap should be reused: %v", err)
+	}
+	if got := res.StatefulSet.Spec.Template.Annotations[build.ConfigHashAnnotation]; got != hash {
+		t.Errorf("published config hash = %q, want %q", got, hash)
 	}
 	if cm := res.StaticConfig; cm == nil || cm.Name != staticName || cm.Immutable == nil || !*cm.Immutable ||
 		len(cm.Data) != 2 || cm.Data["zoo.cfg"] != zooCfg || cm.Data["logback.xml"] != logback ||
@@ -318,29 +241,12 @@ func boolPtr(value bool) *bool { return &value }
 func TestKeepRunningRevisionRejectsUnreconstructableStaticConfig(t *testing.T) {
 	zk := testZk(3)
 	zk.UID = "cluster-uid"
-	hash := build.ConfigHash("running", "config")
-	sts := testSts(3)
-	staticName := build.StaticConfigMapName(zk, hash)
-	sts.Spec.Template = corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
-			build.RevisionAnnotation:   "rev-1",
-			build.ConfigHashAnnotation: hash,
-		}},
-		Spec: corev1.PodSpec{Volumes: []corev1.Volume{{
-			Name: build.StaticConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: staticName},
-			}},
-		}}},
-	}
+	sts := build.BuildStatefulSet(zk, 3, build.ConfigHash("running", "config"), "")
+	desiredHash := build.ConfigHash("desired", "config")
 	res := &build.Resources{
-		ConfigMap: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: build.ConfigMapName(zk), Namespace: zk.Namespace},
-			Data:       map[string]string{"zoo.cfg": "different", "logback.xml": "different"},
-		},
 		StatefulSet:  &appsv1.StatefulSet{},
-		ConfigHash:   "different-hash",
-		StaticConfig: &corev1.ConfigMap{},
+		ConfigHash:   desiredHash,
+		StaticConfig: build.StaticConfigMap(zk, desiredHash, "desired", "config"),
 	}
 	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithScheme(testScheme(t)).Build()}
 	if err := r.keepRunningRevision(context.Background(), zk, sts, res, false); err == nil {

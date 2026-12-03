@@ -72,9 +72,6 @@ func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) p
 	}
 
 	switch {
-	case count == current+1 && allServingExceptNext(obs, count):
-		// Recover a reconfiguration-first scale-up interrupted on an older operator.
-		return resize(count)
 	case count == current-1 && allServing:
 		return plannedAction{kind: actionShrink, stsReplicas: count}
 	case count != current:
@@ -150,10 +147,6 @@ func hasExcessPods(obs *observed, replicas int32) bool {
 		}
 	}
 	return false
-}
-
-func allServingExceptNext(obs *observed, count int32) bool {
-	return leaderPod(obs) != "" && readyVoting(obs) == int(count-1)
 }
 
 func (r *ClusterReconciler) joinSeed(zk *v1alpha1.ZookeeperCluster, obs *observed) string {

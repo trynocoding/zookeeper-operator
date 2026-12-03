@@ -192,6 +192,7 @@ func TestConfigHashChanges(t *testing.T) {
 
 func TestBuildStatefulSet(t *testing.T) {
 	zc := testCluster()
+	zc.UID = "cluster-uid"
 	seed := SeedMembers(zc, "cluster.local")
 	res, err := Build(BuildInput{
 		Cluster:         zc,
@@ -212,7 +213,17 @@ func TestBuildStatefulSet(t *testing.T) {
 		t.Errorf("update strategy = %s, want OnDelete", sts.Spec.UpdateStrategy.Type)
 	}
 	if len(sts.Spec.VolumeClaimTemplates) != 1 {
-		t.Errorf("volume claim templates = %d, want 1", len(sts.Spec.VolumeClaimTemplates))
+		t.Fatalf("volume claim templates = %d, want 1", len(sts.Spec.VolumeClaimTemplates))
+	}
+	if got := sts.Spec.VolumeClaimTemplates[0].Labels[ClusterUIDLabel]; got != string(zc.UID) {
+		t.Errorf("claim template cluster UID = %q, want %q", got, zc.UID)
+	}
+	if data := res.ConfigMap.Data; len(data) != 1 || data[DynamicConfigSeedKey] != RenderDynamicSeed(seed) {
+		t.Errorf("mutable ConfigMap must only contain the dynamic seed at bootstrap: %v", data)
+	}
+	if static := res.StaticConfig; static == nil || static.Immutable == nil || !*static.Immutable ||
+		static.Data["zoo.cfg"] == "" || static.Data["logback.xml"] == "" {
+		t.Errorf("missing pinned static configuration: %+v", static)
 	}
 	if sts.Spec.Template.Annotations[RevisionAnnotation] == "" ||
 		sts.Spec.Template.Annotations[ConfigHashAnnotation] != res.ConfigHash {

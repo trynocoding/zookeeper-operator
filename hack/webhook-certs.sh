@@ -68,7 +68,7 @@ fi
 signer=$(kubectl -n "$NAMESPACE" get secret "$CA_SECRET" --ignore-not-found -o name)
 
 if [[ "$mode" == --renew && ( -z "$serving" || -z "$signer" ) ]]; then
-  echo "Cannot renew in place without both $SECRET and $CA_SECRET. For legacy installs, migrate the CA with overlapping trust; see README." >&2
+  echo "Cannot renew in place without both $SECRET and $CA_SECRET; restore the missing Secret before renewing." >&2
   exit 1
 fi
 # Never install credentials under a different CA while a live trust bundle exists.

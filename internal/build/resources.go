@@ -66,11 +66,7 @@ func Build(in BuildInput) (*Resources, error) {
 			Namespace: c.Namespace,
 			Labels:    CommonLabels(c),
 		},
-		Data: map[string]string{
-			"zoo.cfg":            zooCfg,
-			"logback.xml":        logback,
-			DynamicConfigSeedKey: seed,
-		},
+		Data: map[string]string{DynamicConfigSeedKey: seed},
 	}
 	if c.Status.RecoveryReplicas != 0 {
 		cm.Data[RecoveryRequiredKey] = "true"

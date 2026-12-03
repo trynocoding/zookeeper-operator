@@ -63,20 +63,6 @@ func pvcBelongsTo(zk *v1alpha1.ZookeeperCluster, pvc *corev1.PersistentVolumeCla
 	return zk.UID != "" && pvc.Labels[build.ClusterUIDLabel] == string(zk.UID)
 }
 
-// Existing volume claim templates cannot be updated. Leave old, unattributed PVCs
-// eligible for use by their existing StatefulSet and outside automatic deletion.
-func preserveClaimTemplateIdentity(live, desired *appsv1.StatefulSet) {
-	for i := range desired.Spec.VolumeClaimTemplates {
-		claim := &desired.Spec.VolumeClaimTemplates[i]
-		for _, previous := range live.Spec.VolumeClaimTemplates {
-			if claim.Name == previous.Name && previous.Labels[build.ClusterUIDLabel] == "" {
-				delete(claim.Labels, build.ClusterUIDLabel)
-				break
-			}
-		}
-	}
-}
-
 func (r *ClusterReconciler) checkBootstrapPVCs(ctx context.Context, zk *v1alpha1.ZookeeperCluster) error {
 	recovery := zk.Status.RecoveryReplicas
 	if recovery < 0 || recovery > 255 {

@@ -274,10 +274,10 @@ flowchart LR
 - Deployment 默认 1 副本，支持 leader election，但没有多副本高可用清单。
 - 设计目标 Kubernetes 1.28+，实际完整回归只在 1.37.1 做过。CRD 不使用 CEL，但旧版本没有逐个验证。
 - Operator 镜像只构建 Linux 版本。没有 multi-arch 发布清单、SBOM、cosign、Helm chart 或 OLM bundle。
-- 没有从 pravega operator CR 自动迁移的工具。
+- Operator 只支持干净安装，不接管旧开发版 Operator/CRD 管理的集群，也不提供从 Pravega Operator 迁移的工具。ZooKeeper 自身的滚动更新仍受支持。
 - 不支持 sidecar、额外 volume、额外 volumeMount、自定义 initContainer。Pod 模板由 Operator 生成。
 - 不支持 HPA。scale 子资源能用，但 HPA 和成员变更并发时很容易把 quorum 弄丢。
-- 集群名必须是 DNS-1035 label 且不超过 54 字符。否则生成的 Service 名会超过 63 字符；历史 CR 会在 reconcile 时报错。
+- 集群名必须是 DNS-1035 label 且不超过 54 字符，为生成的 Service 名预留后缀空间。
 - webhook `failurePolicy: Fail`。Operator 或证书不可用时，CR 创建和更新会被拒绝，删除也可能卡在 finalizer 更新。需要先恢复 webhook。
 - 不支持自动恢复被删除的 superuser Secret。Secret 缺失或内容变化时，Operator 会报错并停在当前副本，需要人工恢复原 Secret。
 - 不支持接管同名但无 ownerReference 的 StatefulSet、ConfigMap、Service 或 PVC。会报冲突或保留。
@@ -413,7 +413,7 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 
 服务端证书有效期为一年，首次安装后可用 `make webhook-certs` 在**原 CA** 下续期。新旧叶证书共用信任根，controller-runtime 自动加载新证书；用合法示例的 `--dry-run=server` 确认可用，并监控到期时间。
 
-旧版安装没有保存 CA 私钥：现有证书仍会被复用，`make webhook-certs` 会明确拒绝续签，不会静默替换 CA。CA 到期、丢失私钥或需要换 CA 时，应按顺序迁移：先在 `caBundle` 中并行信任新旧 CA，再替换服务端证书并确认所有 webhook 实例都加载新证书、合法请求通过，最后移除旧 CA。迁移期间不要运行 `make webhook-ca`／`make deploy` 来替换信任包。若密钥或证书误删，优先恢复原 Secret。
+续签需要服务端证书 Secret 和原 CA 的签发 Secret，两者缺一都会拒绝续签。若 Secret 误删，优先从备份恢复。CA 到期或必须更换时，先在 `caBundle` 中同时信任新旧 CA，再替换服务端证书；确认所有 webhook 实例加载了新证书、合法请求通过后，再移除旧 CA。不要用 `make webhook-ca` 或 `make deploy` 替换信任包。
 
 排查：
 

@@ -156,6 +156,7 @@ func testApplyPinnedConfig(t *testing.T, r *ClusterReconciler) {
 	}
 
 	stsKey := client.ObjectKeyFromObject(running.StatefulSet)
+	zk.Spec.Config.TickTime = 3000
 	for _, next := range []int32{4, 3, 0, 3} {
 		var liveSTS appsv1.StatefulSet
 		if err := r.Get(ctx, stsKey, &liveSTS); err != nil {
@@ -177,6 +178,9 @@ func testApplyPinnedConfig(t *testing.T, r *ClusterReconciler) {
 		}
 		if got := statefulReplicas(&liveSTS); got != next {
 			t.Fatalf("applied replica count = %d, want %d", got, next)
+		}
+		if got := liveSTS.Spec.Template.Annotations[build.ConfigHashAnnotation]; got != running.ConfigHash {
+			t.Errorf("published config hash = %q during resize, want %q", got, running.ConfigHash)
 		}
 	}
 

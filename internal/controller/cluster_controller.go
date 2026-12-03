@@ -168,10 +168,6 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		}
 	}
 	deferredMembership := false
-	if plan.kind == actionSaveJoin && !usesPinnedConfig(&obs.sts.Spec.Template) {
-		plan.kind = actionNone
-		deferredMembership = true
-	}
 	// Do not start a membership change while a rollout is still in progress;
 	// let the rollout finish and process the new target on a later reconcile.
 	// A scale-up that would add quorum headroom is allowed to break a rollout
@@ -233,20 +229,6 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		res.ConfigMap.Data[build.JoinSeedKey] = joinSeed
 		res.ConfigMap.Data[build.JoinIDKey] = strconv.FormatInt(int64(zk.Status.PendingJoin), 10)
 		res.ConfigMap.Data[build.JoinVersionKey] = strconv.FormatInt(obs.config.Version, 16)
-	}
-	if obs.sts != nil {
-		preserveClaimTemplateIdentity(obs.sts, res.StatefulSet)
-	}
-	if obs.sts != nil {
-		var legacy corev1.ConfigMap
-		if err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &legacy); err == nil && ownedObject(&legacy, zk) {
-			if zooCfg := legacy.Data["zoo.cfg"]; zooCfg != "" {
-				res.ConfigMap.Data["zoo.cfg"] = zooCfg
-			}
-			if logback := legacy.Data["logback.xml"]; logback != "" {
-				res.ConfigMap.Data["logback.xml"] = logback
-			}
-		}
 	}
 	desiredRevision := ""
 	if res.StatefulSet != nil && res.StatefulSet.Spec.Template.Annotations != nil {
@@ -490,28 +472,9 @@ func (r *ClusterReconciler) checkpoint(ctx context.Context, zk *v1alpha1.Zookeep
 
 func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet, res *build.Resources, allowMissingStatic bool) error {
 	desiredHash := res.ConfigHash
-	var config corev1.ConfigMap
-	err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &config)
-	if err != nil && !apierrors.IsNotFound(err) {
-		return err
-	}
-	if err == nil {
-		if !ownedObject(&config, zk) {
-			return fmt.Errorf("ConfigMap %s is not controlled by %s", config.Name, zk.Name)
-		}
-		res.ConfigMap.Data["zoo.cfg"] = config.Data["zoo.cfg"]
-		res.ConfigMap.Data["logback.xml"] = config.Data["logback.xml"]
-	}
-	// When the mutable ConfigMap is missing, apply recreates it from the desired
-	// render. The static ConfigMap is different: the live template references an
-	// immutable revision, so it must exist or be reconstructable.
 	res.StatefulSet.Spec.Template = *sts.Spec.Template.DeepCopy()
 	liveHash := res.StatefulSet.Spec.Template.Annotations[build.ConfigHashAnnotation]
 	res.ConfigHash = liveHash
-	if !usesPinnedConfig(&res.StatefulSet.Spec.Template) {
-		res.StaticConfig = nil
-		return nil
-	}
 	staticName := ""
 	for _, volume := range res.StatefulSet.Spec.Template.Spec.Volumes {
 		if volume.Name == build.StaticConfigVolumeName && volume.ConfigMap != nil {
@@ -520,14 +483,14 @@ func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha
 		}
 	}
 	if staticName == "" {
-		return fmt.Errorf("running revision %s has a static-config volume without a ConfigMap reference", liveHash)
+		return fmt.Errorf("running revision %s has no static-config ConfigMap reference", liveHash)
 	}
 	if want := build.StaticConfigMapName(zk, liveHash); staticName != want {
 		return fmt.Errorf("running revision %s references static ConfigMap %s, want %s", liveHash, staticName, want)
 	}
 
 	var static corev1.ConfigMap
-	err = r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: staticName}, &static)
+	err := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: staticName}, &static)
 	switch {
 	case err == nil:
 		if !ownedObject(&static, zk) {
@@ -545,13 +508,8 @@ func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha
 		return err
 	}
 
-	zooCfg, logback := res.ConfigMap.Data["zoo.cfg"], res.ConfigMap.Data["logback.xml"]
-	if build.ConfigHash(zooCfg, logback) == liveHash {
-		res.StaticConfig = build.StaticConfigMap(zk, liveHash, zooCfg, logback)
-		return nil
-	}
 	if desiredHash == liveHash && res.StaticConfig != nil {
-		// The desired static ConfigMap already names the running revision.
+		// The desired render can recreate the ConfigMap without changing the running config.
 		return nil
 	}
 	if allowMissingStatic {
@@ -559,15 +517,6 @@ func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha
 		return nil
 	}
 	return fmt.Errorf("running revision %s requires static ConfigMap %s, which is missing; restore it or the running config before rebuilding pods", liveHash, staticName)
-}
-
-func usesPinnedConfig(template *corev1.PodTemplateSpec) bool {
-	for _, volume := range template.Spec.Volumes {
-		if volume.Name == build.StaticConfigVolumeName {
-			return true
-		}
-	}
-	return false
 }
 
 func (r *ClusterReconciler) membershipDisruptionsBlocked(ctx context.Context, zk *v1alpha1.ZookeeperCluster, desired *policyv1.PodDisruptionBudget) (bool, error) {

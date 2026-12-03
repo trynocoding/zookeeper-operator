@@ -629,11 +629,9 @@ func (s ConfigSpec) MaxClientCnxnsValue() int32 {
 	return *s.MaxClientCnxns
 }
 
-// TerminationGracePeriodSecondsOrDefault returns the configured grace period.
-// Zero is only possible on objects created before the CRD required a positive
-// value; treat it as unset for backward compatibility.
+// TerminationGracePeriodSecondsOrDefault uses the default only if the field is unset.
 func (s SchedulingSpec) TerminationGracePeriodSecondsOrDefault() int64 {
-	if s.TerminationGracePeriodSeconds == nil || *s.TerminationGracePeriodSeconds == 0 {
+	if s.TerminationGracePeriodSeconds == nil {
 		return DefaultTerminationGracePeriodSeconds
 	}
 	return *s.TerminationGracePeriodSeconds

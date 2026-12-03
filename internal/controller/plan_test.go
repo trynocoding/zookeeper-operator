@@ -65,7 +65,7 @@ func TestPlanMembershipTransitions(t *testing.T) {
 		{"exclude unready voter after prior version reconfiguration", 4, 4, 3, 5, 0, actionWait, 4},
 		{"prepare to remove highest ordinal", 5, 5, 5, 3, 0, actionRemoveMember, 5},
 		{"shrink only in the barrier action", 5, 4, 5, 3, 0, actionShrink, 4},
-		{"recover legacy resize after adding membership", 3, 4, 3, 5, 0, actionResize, 4},
+		{"wait if a new voter is committed without a join checkpoint", 3, 4, 3, 5, 0, actionWait, 3},
 		{"wait for the removed fourth pod to exit", 3, 3, 4, 3, 0, actionWait, 3},
 		{"cancel pending join when target shrinks", 4, 3, 3, 3, 4, actionClearJoin, 4},
 		{"steady state", 3, 3, 3, 3, 0, actionNone, 3},
@@ -104,7 +104,7 @@ func TestPlanStopAndRecoverCommittedMembership(t *testing.T) {
 	}
 	zk.Status.RecoveryReplicas = 0
 	if got := r.plan(zk, obs); got.kind != actionWait || got.stsReplicas != 0 {
-		t.Fatalf("stopped legacy workload with no checkpoint should wait: %+v", got)
+		t.Fatalf("stopped workload with no recovery checkpoint should wait: %+v", got)
 	}
 }
 
