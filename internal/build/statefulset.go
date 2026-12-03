@@ -14,8 +14,6 @@ import (
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 )
 
-const defaultTerminationGracePeriod int64 = 60
-
 // BuildStatefulSet returns the ZooKeeper StatefulSet. replicas is explicit so the
 // controller can scale to zero when spec.operation.stopped is true without mutating spec.
 func BuildStatefulSet(c *v1alpha1.ZookeeperCluster, replicas int32, configHash, superUserDigest string) *appsv1.StatefulSet {
@@ -26,12 +24,7 @@ func BuildStatefulSet(c *v1alpha1.ZookeeperCluster, replicas int32, configHash, 
 	podLabels := MergeLabels(c.Spec.PodMetadata.Labels, labels)
 	podAnnotations := MergeLabels(c.Spec.PodMetadata.Annotations)
 
-	grace := c.Spec.Scheduling.TerminationGracePeriodSeconds
-	if grace == 0 {
-		// Only objects created before the CRD required a positive grace period
-		// can reach this branch. New objects default to 60 in the schema.
-		grace = defaultTerminationGracePeriod
-	}
+	grace := c.Spec.Scheduling.TerminationGracePeriodSecondsOrDefault()
 
 	volumes, pvcs := storageVolumes(c)
 	volumes = append(volumes,
@@ -307,7 +300,7 @@ func probes(c *v1alpha1.ZookeeperCluster) (*corev1.Probe, *corev1.Probe, *corev1
 	clientPort := v1alpha1.DefaultClientPort
 
 	var ruok, srvr string
-	if c.Spec.Config.AdminServer.Enabled {
+	if c.Spec.Config.AdminServer.IsEnabled() {
 		// ZooKeeper 3.9's AdminServer always returns JSON. Parse the structured field
 		// rather than the legacy 4lw "imok"/"Mode:" text.
 		ruok = fmt.Sprintf(`curl -fsS http://127.0.0.1:%d/commands/ruok | grep -qE '"error"[[:space:]]*:[[:space:]]*null'`, adminPort)

@@ -75,6 +75,7 @@ spec:
                       enabled:
                         default: true
                         description: Enabled enables the AdminServer HTTP endpoint.
+                          Nil defaults to true.
                         type: boolean
                       port:
                         default: 8080
@@ -142,8 +143,9 @@ spec:
                     type: integer
                   maxClientCnxns:
                     default: 60
-                    description: MaxClientCnxns limits concurrent connections from
-                      a single client IP. 0 means unlimited.
+                    description: |-
+                      MaxClientCnxns limits concurrent connections from a single client IP. 0 means unlimited.
+                      Nil uses the default of 60.
                     format: int32
                     minimum: 0
                     type: integer
@@ -155,6 +157,7 @@ spec:
                       enabled:
                         default: true
                         description: Enabled enables the Prometheus metrics provider.
+                          Nil defaults to true.
                         type: boolean
                       port:
                         default: 7000
@@ -199,7 +202,7 @@ spec:
                   enabled:
                     default: true
                     description: Enabled creates <name>-discovery with connection
-                      details.
+                      details. Nil defaults to true.
                     type: boolean
                 type: object
               disruptionBudget:
@@ -1332,8 +1335,9 @@ spec:
                     type: string
                   terminationGracePeriodSeconds:
                     default: 60
-                    description: TerminationGracePeriodSeconds is the pod termination
-                      grace period.
+                    description: |-
+                      TerminationGracePeriodSeconds is the pod termination grace period. Nil or 0
+                      uses the default of 60; values below 1 are rejected by the CRD.
                     format: int64
                     minimum: 1
                     type: integer

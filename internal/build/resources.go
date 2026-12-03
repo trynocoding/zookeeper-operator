@@ -88,7 +88,7 @@ func Build(in BuildInput) (*Resources, error) {
 		ConfigHash:          configHash,
 	}
 
-	if c.Spec.Discovery.Enabled {
+	if c.Spec.Discovery.IsEnabled() {
 		discovery := discoveryConfigMap(c, in.Seed, in.ClusterDomain)
 		res.Discovery = discovery
 	}

@@ -26,13 +26,13 @@ func testCluster() *v1alpha1.ZookeeperCluster {
 				TickTime:                2000,
 				InitLimit:               10,
 				SyncLimit:               5,
-				MaxClientCnxns:          60,
+				MaxClientCnxns:          int32Ptr(60),
 				GlobalOutstandingLimit:  1000,
 				SnapCount:               100000,
 				PreAllocSize:            65536,
 				Autopurge:               v1alpha1.AutopurgeSpec{SnapRetainCount: 3, PurgeInterval: "6h"},
-				AdminServer:             v1alpha1.AdminServerSpec{Enabled: true, Port: 8080},
-				Metrics:                 v1alpha1.MetricsSpec{Enabled: true, Port: 7000},
+				AdminServer:             v1alpha1.AdminServerSpec{Enabled: boolPtr(true), Port: 8080},
+				Metrics:                 v1alpha1.MetricsSpec{Enabled: boolPtr(true), Port: 7000},
 				FourLetterWordWhitelist: []string{"ruok", "srvr", "mntr"},
 			},
 			Storage: v1alpha1.StorageSpec{
@@ -42,7 +42,7 @@ func testCluster() *v1alpha1.ZookeeperCluster {
 				},
 			},
 			Observability: v1alpha1.ObservabilitySpec{Logging: v1alpha1.LoggingSpec{Level: "INFO", Format: "plain"}},
-			Discovery:     v1alpha1.DiscoverySpec{Enabled: true},
+			Discovery:     v1alpha1.DiscoverySpec{Enabled: boolPtr(true)},
 			Upgrade:       v1alpha1.UpgradeSpec{Strategy: v1alpha1.UpgradeStrategyRollingUpdate},
 		},
 	}
@@ -277,7 +277,7 @@ func TestRenderZooCfgRejectsServerKey(t *testing.T) {
 
 func TestAdminServerDisabledRequires4lw(t *testing.T) {
 	zc := testCluster()
-	zc.Spec.Config.AdminServer.Enabled = false
+	zc.Spec.Config.AdminServer.Enabled = boolPtr(false)
 	zc.Spec.Config.FourLetterWordWhitelist = []string{"ruok"}
 	if _, err := RenderZooCfg(zc); err == nil {
 		t.Fatal("expected missing srvr whitelist to be rejected")
@@ -285,5 +285,44 @@ func TestAdminServerDisabledRequires4lw(t *testing.T) {
 	zc.Spec.Config.FourLetterWordWhitelist = []string{"ruok", "srvr"}
 	if _, err := RenderZooCfg(zc); err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func boolPtr(value bool) *bool { return &value }
+
+func int32Ptr(value int32) *int32 { return &value }
+
+func TestNilOptionalFieldsUseDefaults(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Config.AdminServer.Enabled = nil
+	zc.Spec.Config.Metrics.Enabled = nil
+	zc.Spec.Config.MaxClientCnxns = nil
+	zc.Spec.Discovery.Enabled = nil
+	zc.Spec.Scheduling.TerminationGracePeriodSeconds = nil
+
+	cfg, err := RenderZooCfg(zc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"admin.enableServer=true", "maxClientCnxns=60", "metricsProvider.httpPort=7000"} {
+		if !strings.Contains(cfg, want) {
+			t.Errorf("zoo.cfg missing %q", want)
+		}
+	}
+
+	res, err := Build(BuildInput{
+		Cluster:       zc,
+		Seed:          SeedMembers(zc, "cluster.local"),
+		ClusterDomain: "cluster.local",
+		Replicas:      3,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := *res.StatefulSet.Spec.Template.Spec.TerminationGracePeriodSeconds; got != 60 {
+		t.Errorf("terminationGracePeriodSeconds = %d, want 60", got)
+	}
+	if res.Discovery == nil {
+		t.Error("discovery should be enabled by default")
 	}
 }

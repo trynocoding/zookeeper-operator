@@ -24,8 +24,8 @@ func validCluster() *zkv1.ZookeeperCluster {
 				InitLimit:               10,
 				SyncLimit:               5,
 				FourLetterWordWhitelist: []string{"ruok", "srvr", "mntr"},
-				AdminServer:             zkv1.AdminServerSpec{Enabled: true, Port: 8080},
-				Metrics:                 zkv1.MetricsSpec{Enabled: true, Port: 7000},
+				AdminServer:             zkv1.AdminServerSpec{Enabled: boolPtr(true), Port: 8080},
+				Metrics:                 zkv1.MetricsSpec{Enabled: boolPtr(true), Port: 7000},
 			},
 			Storage: zkv1.StorageSpec{Data: zkv1.StorageVolumeSpec{
 				Size:             resource.MustParse("5Gi"),
@@ -39,6 +39,8 @@ func validCluster() *zkv1.ZookeeperCluster {
 }
 
 func stringPtr(value string) *string { return &value }
+
+func boolPtr(value bool) *bool { return &value }
 
 func int32Ptr(value int32) *int32 { return &value }
 

@@ -812,7 +812,7 @@ func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperC
 		return obs, nil
 	}
 	adminPort := zk.Spec.Config.AdminServer.Port
-	if !zk.Spec.Config.AdminServer.Enabled {
+	if !zk.Spec.Config.AdminServer.IsEnabled() {
 		adminPort = 0
 	}
 	clientImpl, err := r.dial(ctx, endpoints, auth, adminPort)

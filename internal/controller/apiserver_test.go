@@ -65,6 +65,9 @@ func TestAPIServer(t *testing.T) {
 	t.Run("preserve explicit false and zero values through finalizer patches", func(t *testing.T) {
 		testFinalizerPreservesZeroValues(t, r)
 	})
+	t.Run("preserve explicit false and zero values from a typed client", func(t *testing.T) {
+		testTypedClientPreservesZeroValues(t, r)
+	})
 	t.Run("reject zero termination grace period", func(t *testing.T) {
 		testTerminationGracePeriodMustBePositive(t, r)
 	})
@@ -197,17 +200,17 @@ func testFinalizerPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 		if err := r.Get(ctx, key, &fetched); err != nil {
 			t.Fatal(err)
 		}
-		if fetched.Spec.Config.AdminServer.Enabled {
+		if fetched.Spec.Config.AdminServer.IsEnabled() {
 			t.Fatalf("%s: adminServer.enabled was reset to true", stage)
 		}
-		if fetched.Spec.Config.Metrics.Enabled {
+		if fetched.Spec.Config.Metrics.IsEnabled() {
 			t.Fatalf("%s: metrics.enabled was reset to true", stage)
 		}
-		if fetched.Spec.Discovery.Enabled {
+		if fetched.Spec.Discovery.IsEnabled() {
 			t.Fatalf("%s: discovery.enabled was reset to true", stage)
 		}
-		if fetched.Spec.Config.MaxClientCnxns != 0 {
-			t.Fatalf("%s: maxClientCnxns = %d, want 0", stage, fetched.Spec.Config.MaxClientCnxns)
+		if fetched.Spec.Config.MaxClientCnxnsValue() != 0 {
+			t.Fatalf("%s: maxClientCnxns = %d, want 0", stage, fetched.Spec.Config.MaxClientCnxnsValue())
 		}
 	}
 	assertZeroValues("create")
@@ -226,6 +229,77 @@ func testFinalizerPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 	}
 	assertZeroValues("after removing finalizer")
 }
+
+func testTypedClientPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	zk := &v1alpha1.ZookeeperCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "typed-zero-values", Namespace: "default"},
+		Spec: v1alpha1.ZookeeperClusterSpec{
+			Replicas: 1,
+			Config: v1alpha1.ConfigSpec{
+				AdminServer:    v1alpha1.AdminServerSpec{Enabled: boolPtr(false)},
+				Metrics:        v1alpha1.MetricsSpec{Enabled: boolPtr(false)},
+				MaxClientCnxns: int32Ptr(0),
+			},
+			Discovery: v1alpha1.DiscoverySpec{Enabled: boolPtr(false)},
+			Storage: v1alpha1.StorageSpec{Data: v1alpha1.StorageVolumeSpec{
+				Size:      resource.MustParse("1Gi"),
+				Ephemeral: true,
+			}},
+		},
+	}
+	if err := r.Create(ctx, zk); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = r.Delete(cleanupCtx, zk)
+	})
+
+	var fetched v1alpha1.ZookeeperCluster
+	if err := r.Get(ctx, client.ObjectKeyFromObject(zk), &fetched); err != nil {
+		t.Fatal(err)
+	}
+	if fetched.Spec.Config.AdminServer.Enabled == nil || *fetched.Spec.Config.AdminServer.Enabled {
+		t.Fatal("typed client adminServer.enabled did not round-trip as false")
+	}
+	if fetched.Spec.Config.Metrics.Enabled == nil || *fetched.Spec.Config.Metrics.Enabled {
+		t.Fatal("typed client metrics.enabled did not round-trip as false")
+	}
+	if fetched.Spec.Discovery.Enabled == nil || *fetched.Spec.Discovery.Enabled {
+		t.Fatal("typed client discovery.enabled did not round-trip as false")
+	}
+	if fetched.Spec.Config.MaxClientCnxns == nil || *fetched.Spec.Config.MaxClientCnxns != 0 {
+		t.Fatal("typed client maxClientCnxns did not round-trip as 0")
+	}
+
+	bad := &v1alpha1.ZookeeperCluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "typed-zero-grace", Namespace: "default"},
+		Spec: v1alpha1.ZookeeperClusterSpec{
+			Replicas:   1,
+			Scheduling: v1alpha1.SchedulingSpec{TerminationGracePeriodSeconds: int64Ptr(0)},
+			Storage: v1alpha1.StorageSpec{Data: v1alpha1.StorageVolumeSpec{
+				Size:      resource.MustParse("1Gi"),
+				Ephemeral: true,
+			}},
+		},
+	}
+	err := r.Create(ctx, bad)
+	if err == nil {
+		_ = r.Delete(ctx, bad)
+		t.Fatal("expected the CRD to reject terminationGracePeriodSeconds: 0 from a typed client")
+	}
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("create error = %v, want Invalid", err)
+	}
+}
+
+func int32Ptr(value int32) *int32 { return &value }
+
+func int64Ptr(value int64) *int64 { return &value }
 
 func testTerminationGracePeriodMustBePositive(t *testing.T, r *ClusterReconciler) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)

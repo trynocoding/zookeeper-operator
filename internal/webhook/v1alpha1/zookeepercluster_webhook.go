@@ -102,15 +102,15 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 	configPath := field.NewPath("spec", "config")
 	cfg := &spec.Config
 
-	if cfg.AdminServer.Enabled && isZooKeeperPort(cfg.AdminServer.Port) {
+	if cfg.AdminServer.IsEnabled() && isZooKeeperPort(cfg.AdminServer.Port) {
 		errs = append(errs, field.Invalid(configPath.Child("adminServer", "port"), cfg.AdminServer.Port,
 			"enabled AdminServer port conflicts with a ZooKeeper port"))
 	}
-	if cfg.Metrics.Enabled && isZooKeeperPort(cfg.Metrics.Port) {
+	if cfg.Metrics.IsEnabled() && isZooKeeperPort(cfg.Metrics.Port) {
 		errs = append(errs, field.Invalid(configPath.Child("metrics", "port"), cfg.Metrics.Port,
 			"enabled metrics port conflicts with a ZooKeeper port"))
 	}
-	if cfg.AdminServer.Enabled && cfg.Metrics.Enabled && cfg.AdminServer.Port == cfg.Metrics.Port {
+	if cfg.AdminServer.IsEnabled() && cfg.Metrics.IsEnabled() && cfg.AdminServer.Port == cfg.Metrics.Port {
 		errs = append(errs, field.Invalid(configPath, cfg,
 			"AdminServer and metrics must use different ports"))
 	}

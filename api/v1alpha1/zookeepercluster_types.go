@@ -26,6 +26,11 @@ const (
 
 	// DefaultDataSize is the default size of the data volume.
 	DefaultDataSize = "20Gi"
+
+	// DefaultMaxClientCnxns is the default per-client connection limit.
+	DefaultMaxClientCnxns int32 = 60
+	// DefaultTerminationGracePeriodSeconds is the default pod termination grace period.
+	DefaultTerminationGracePeriodSeconds int64 = 60
 )
 
 // ReclaimPolicy controls what happens to PVCs when the ZookeeperCluster is deleted.
@@ -77,9 +82,9 @@ type AutopurgeSpec struct {
 
 // AdminServerSpec controls ZooKeeper's AdminServer.
 type AdminServerSpec struct {
-	// Enabled enables the AdminServer HTTP endpoint.
+	// Enabled enables the AdminServer HTTP endpoint. Nil defaults to true.
 	// +kubebuilder:default=true
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
 
 	// Port is the AdminServer HTTP port.
 	// +kubebuilder:validation:Minimum=1
@@ -88,17 +93,27 @@ type AdminServerSpec struct {
 	Port int32 `json:"port,omitempty"`
 }
 
+// IsEnabled reports whether the AdminServer is enabled. The CRD default is true.
+func (s AdminServerSpec) IsEnabled() bool {
+	return s.Enabled == nil || *s.Enabled
+}
+
 // MetricsSpec controls ZooKeeper's built-in Prometheus metrics provider.
 type MetricsSpec struct {
-	// Enabled enables the Prometheus metrics provider.
+	// Enabled enables the Prometheus metrics provider. Nil defaults to true.
 	// +kubebuilder:default=true
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
 
 	// Port is the metrics HTTP port.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=65535
 	// +kubebuilder:default=7000
 	Port int32 `json:"port,omitempty"`
+}
+
+// IsEnabled reports whether the Prometheus metrics provider is enabled.
+func (s MetricsSpec) IsEnabled() bool {
+	return s.Enabled == nil || *s.Enabled
 }
 
 // ConfigSpec contains the supported zoo.cfg settings. Reserved keys (dataDir,
@@ -123,9 +138,10 @@ type ConfigSpec struct {
 	SyncLimit int32 `json:"syncLimit,omitempty"`
 
 	// MaxClientCnxns limits concurrent connections from a single client IP. 0 means unlimited.
+	// Nil uses the default of 60.
 	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:default=60
-	MaxClientCnxns int32 `json:"maxClientCnxns,omitempty"`
+	MaxClientCnxns *int32 `json:"maxClientCnxns,omitempty"`
 
 	// GlobalOutstandingLimit limits queued client requests across the ensemble.
 	// +kubebuilder:validation:Minimum=1
@@ -243,10 +259,11 @@ type SchedulingSpec struct {
 	// PriorityClassName is the pod priority class.
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 
-	// TerminationGracePeriodSeconds is the pod termination grace period.
+	// TerminationGracePeriodSeconds is the pod termination grace period. Nil or 0
+	// uses the default of 60; values below 1 are rejected by the CRD.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=60
-	TerminationGracePeriodSeconds int64 `json:"terminationGracePeriodSeconds,omitempty"`
+	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
 }
 
 // PodMetadata adds labels and annotations to the ZooKeeper pods.
@@ -326,9 +343,14 @@ type OperationSpec struct {
 
 // DiscoverySpec controls the generated discovery ConfigMap.
 type DiscoverySpec struct {
-	// Enabled creates <name>-discovery with connection details.
+	// Enabled creates <name>-discovery with connection details. Nil defaults to true.
 	// +kubebuilder:default=true
-	Enabled bool `json:"enabled,omitempty"`
+	Enabled *bool `json:"enabled,omitempty"`
+}
+
+// IsEnabled reports whether the discovery ConfigMap is enabled.
+func (s DiscoverySpec) IsEnabled() bool {
+	return s.Enabled == nil || *s.Enabled
 }
 
 // ServiceConfig customizes a generated Service.
@@ -597,6 +619,24 @@ type ZookeeperClusterList struct {
 
 func init() {
 	SchemeBuilder.Register(&ZookeeperCluster{}, &ZookeeperClusterList{})
+}
+
+// MaxClientCnxnsValue returns the configured per-client connection limit.
+func (s ConfigSpec) MaxClientCnxnsValue() int32 {
+	if s.MaxClientCnxns == nil {
+		return DefaultMaxClientCnxns
+	}
+	return *s.MaxClientCnxns
+}
+
+// TerminationGracePeriodSecondsOrDefault returns the configured grace period.
+// Zero is only possible on objects created before the CRD required a positive
+// value; treat it as unset for backward compatibility.
+func (s SchedulingSpec) TerminationGracePeriodSecondsOrDefault() int64 {
+	if s.TerminationGracePeriodSeconds == nil || *s.TerminationGracePeriodSeconds == 0 {
+		return DefaultTerminationGracePeriodSeconds
+	}
+	return *s.TerminationGracePeriodSeconds
 }
 
 // Quorum returns the number of voting members required to serve requests.

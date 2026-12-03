@@ -235,7 +235,6 @@ flowchart LR
 - `config.extra` 的 key 不能含空白、`=`、`:`、`#`、`!`、反斜杠；value 不能含换行或反斜杠。
 - `jvm.extraOptions` 最多 64 个，每个最多 1024 字符；元素里不能有空白；不能覆盖 skipACL/superDigest。
 - `scheduling.terminationGracePeriodSeconds` 最小 1，0 会被 CRD 拒绝；未设置时默认 60。
-- 通过 Go typed client 创建 CR 时，`adminServer.enabled=false`、`metrics.enabled=false`、`discovery.enabled=false`、`maxClientCnxns=0` 会被 `omitempty` 省略，API Server 再补默认值。请用 YAML/kubectl 或 unstructured 提交；Operator 自身不创建 CR。
 - `logging.format: json` 是简单 pattern，不是带转义的 JSON encoder。消息里有引号或换行时，输出可能不是合法 JSON。
 - 不支持 TLS、SASL、细粒度 ACL。`ZOOKEEPER_TLS` 永远是 `false`。
 
@@ -615,7 +614,7 @@ KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -
 - status 的 Available、Degraded、ConfigurationReady、operation。
 - rollout victim 选择：follower 优先、leader 最后、排除非投票者、单节点保护。
 - PVC 保留策略。
-- finalizer 添加/移除保留显式 `false`/`0`；CRD 拒绝 `terminationGracePeriodSeconds: 0`。
+- finalizer 和 typed client 都保留显式 `false`/`0`；CRD 拒绝 `terminationGracePeriodSeconds: 0`。
 - webhook 的端口冲突、保留键、4lw、JVM、PDB 下限、停止持久化要求、AdminServer ClusterIP 和存储不可变性。
 
 ## 路线图

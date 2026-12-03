@@ -68,15 +68,15 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 		line("dataLogDir", "/datalog")
 	}
 	line("clientPort", v1alpha1.DefaultClientPort)
-	line("maxClientCnxns", cfg.MaxClientCnxns)
+	line("maxClientCnxns", cfg.MaxClientCnxnsValue())
 	line("globalOutstandingLimit", cfg.GlobalOutstandingLimit)
 	line("snapCount", cfg.SnapCount)
 	line("preAllocSize", cfg.PreAllocSize)
 	line("autopurge.snapRetainCount", cfg.Autopurge.SnapRetainCount)
 	line("autopurge.purgeInterval", purgeInterval)
-	line("admin.enableServer", cfg.AdminServer.Enabled)
+	line("admin.enableServer", cfg.AdminServer.IsEnabled())
 	line("admin.serverPort", cfg.AdminServer.Port)
-	if cfg.Metrics.Enabled {
+	if cfg.Metrics.IsEnabled() {
 		line("metricsProvider.className", "org.apache.zookeeper.metrics.prometheus.PrometheusMetricsProvider")
 		line("metricsProvider.httpPort", cfg.Metrics.Port)
 		line("metricsProvider.exportJvmInfo", true)
@@ -90,7 +90,7 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 			return "", fmt.Errorf("4lw.commands.whitelist entry %q is not a lowercase 4lw command name", command)
 		}
 	}
-	if !cfg.AdminServer.Enabled {
+	if !cfg.AdminServer.IsEnabled() {
 		// With the AdminServer disabled, health and role detection use 4lw.
 		if !contains(whitelist, "ruok") || !contains(whitelist, "srvr") {
 			return "", fmt.Errorf("4lw.commands.whitelist must contain ruok and srvr when adminServer.enabled is false")
