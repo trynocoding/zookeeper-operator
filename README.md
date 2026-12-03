@@ -69,7 +69,7 @@ flowchart TB
     STS[StatefulSet<br/>OnDelete / Parallel]
     CM[ConfigMap<br/>zoo.cfg / logback / dynamic seed]
     SVC[Services<br/>headless / client / admin / metrics]
-    PDB[PodDisruptionBudget<br/>minAvailable = quorum]
+    PDB[PodDisruptionBudget<br/>按已验证的投票余量计算]
     DISC[Discovery ConfigMap]
     SEC[Superuser Secret<br/>digest auth for reconfig]
   end
@@ -169,6 +169,23 @@ kubectl get zk zk -o jsonpath='{.status.operation.phase} {.status.operation.plan
 kubectl annotate zk zk zookeeper.operator.io/approve-upgrade=<planHash> --overwrite
 ```
 
+升级失败后，把镜像/配置改回旧值即可回滚：只要旧 revision 仍在至少一个 serving 投票
+Pod 上运行，Operator 会重新发布旧模板并定向重启故障 Pod。`Manual` 策略下 spec 代际
+变化会生成新的 plan hash，回滚同样需要重新批准。已发布的模板不等于已验证：如果目标
+revision 尚未在已提交的健康投票者上运行，Operator 不会用它强制重建暂时不健康的旧 Pod。
+
+### 单节点/双节点升级
+
+单节点（或两节点且没有 quorum 余量）升级必然短暂失去 quorum，默认会等待。显式接受
+这次停机：
+
+```bash
+kubectl annotate zk zk zookeeper.operator.io/allow-downtime-restart=true --overwrite
+```
+
+Operator 只对选定的 Pod 使用 UID 固定的 Delete，不修改 PDB，也不放宽节点 drain 的
+保护；升级完成后可以移除注解。`Manual` 策略仍需 `approve-upgrade`。
+
 ### 准入 webhook
 
 跨字段校验由 validating webhook 执行，不依赖 CRD CEL，因此在 Kubernetes 1.28+ 上行为一致。覆盖：
@@ -176,7 +193,10 @@ kubectl annotate zk zk zookeeper.operator.io/approve-upgrade=<planHash> --overwr
 - AdminServer / metrics 端口与 2181、2888、3888 冲突，以及两者使用同一端口；
 - `config.extra` 保留键（dataDir、clientPort、`server.*`、`group.*`、`weight.*` 等）与非法属性语法；
 - `4lw.commands.whitelist` 必须是小写命令名；
-- `jvm.extraOptions` 不得覆盖 skipACL / superDigest；
+- `jvm.extraOptions` 每个元素必须是一个不含空白的 JVM 参数，且不得覆盖 skipACL / superDigest；
+  被拒绝的值不会回显到 API 错误或 Event；
+- `metadata.name` 必须是 DNS-1035 label 且不超过 54 字符，确保生成的 Service 名不超过
+  63 字符；仅影响创建，已有对象的 metadata-only 更新不被阻塞；
 - ServiceMonitor / PrometheusRule 尚未实现；
 - `paused` 与 `stopped` 不能同时开启；
 - `disruptionBudget.minAvailable` 不得低于当前副本的 quorum；
@@ -253,8 +273,13 @@ kubectl -n "$NS" get zk zk -o jsonpath='{.status.operation.phase} {.status.opera
 ```
 
 恢复过程中 Operator 先以 `recoveryReplicas` 启动原投票成员，确认原配置可读且 quorum
-形成后才调谐新的副本目标。若无法确认原成员集合或配置版本，保持停机并人工核对卷内容，
-不要根据新目标猜测启动范围。`reclaimPolicy: Delete` 的卷不适用本流程。
+形成后才调谐新的副本目标。`recoveryReplicas` 非零时，记录的每个 data/datalog PVC 都必须
+存在且带新 CR UID；任一缺失或归属不符都会硬阻塞并报告，不会用空卷重建。恢复期间 init
+容器若发现数据卷没有可用的动态配置，也会拒绝用 seed 重新 bootstrap 空 ensemble。
+
+若确认数据可以丢弃，先显式清除 `status.recoveryReplicas`/`recoveryVersion` 并删除旧 PVC，
+再按新集群重建；不要通过补一个空卷来“恢复”。若无法确认原成员集合或配置版本，保持停机
+并人工核对卷内容，不要根据新目标猜测启动范围。`reclaimPolicy: Delete` 的卷不适用本流程。
 
 ### 三节点现场验证
 
@@ -351,12 +376,19 @@ go vet ./...
 go test -race ./...
 ```
 
+指定 `KUBEBUILDER_ASSETS`（包含 envtest 的 `kube-apiserver` 和 `etcd`），可以用本地 API
+Server 检查静态 ConfigMap 的 SSA 及 NotReady Pod 的 Eviction 判定，不会连接现有集群：
+
+```bash
+KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -run '^TestAPIServer$'
+```
+
 当前覆盖：
 
 - `zoo.cfg` 生成、保留键拒绝、purgeInterval 校验；
 - dynamic seed 排序、config hash；
 - StatefulSet 关键字段（Parallel / OnDelete / 探针 / init 脚本 / PVC）；
-- PDB 按 quorum；
+- PDB 按已验证的投票余量计算；无法验证 quorum 时，阻止通过 Eviction API 驱逐运行中的 NotReady Pod；
 - `/zookeeper/config` 解析、superuser digest、reconfig server line；
 - planner 的 bootstrap、成员变更阶段、停止恢复和不匹配成员表的阻塞；
 - status 的 Available / Degraded / ConfigurationReady / operation；
@@ -381,9 +413,21 @@ go test -race ./...
 
 ## 使用与升级边界
 
-- 单节点或双节点没有在线滚动余量。自动滚动会等待，扩充投票成员后才能继续；计划停机单独管理。
-- StatefulSet 卷模板不可变，在线扩容仍在路线图中。旧版未标记归属的 PVC 可以继续由现有 StatefulSet 挂载，自动清理会保留它们。重建同名集群时，已有 PVC 需要显式恢复处理。
-- 旧版已经停在零副本、且没有可信恢复记录的集群，应先核实停止前的成员数和保留卷。恢复原集群的管理 Secret 时需保留正确的 CR 所有者和原凭据。
+- 单节点或双节点没有在线滚动余量。自动滚动会等待；显式设置
+  `zookeeper.operator.io/allow-downtime-restart=true` 后 Operator 才会定向重启，且只绕过
+  该 Pod 的 Eviction，不修改 PDB。计划停机仍单独管理。
+- StatefulSet 卷模板不可变，在线扩容仍在路线图中。旧版未标记归属的 PVC 可以继续由现有
+  StatefulSet 挂载，自动清理会保留它们；但在**新 ordinal** 扩容前，已存在的 PVC 必须带
+  `zookeeper.operator.io/cluster-uid=<当前 CR UID>`，否则阻塞。缺失的新 ordinal PVC 由
+  StatefulSet 正常创建。如果旧模板创建的卷未带 UID 标签，日后缩容再扩容前需人工确认并补上
+  标签。init 容器会检查 `myid` 是否匹配 ordinal，但这不能证明卷的集群归属。
+- 旧版已经停在零副本、且没有可信恢复记录的集群，应先核实停止前的成员数和保留卷。恢复
+  原集群的管理 Secret 时需保留正确的 CR 所有者和原凭据。
+- `metadata.name` 超过 54 字符或不是 DNS-1035 label 的历史 CR 会在 reconcile 阶段报明确
+  错误；这些名称本来也无法生成合法的 Service。通过旧绕过方式写入的含空白 JVM 参数会在
+  升级后 fail-closed，需要改成“一个元素一个参数”。
+- 升级失败后，如果所有 Pod 都已滚到故障 revision，服务端没有可用的旧 revision 证据；
+  此时需要人工恢复，而不是依赖 CR 回滚。
 - 默认清单部署在 `zookeeper-operator-system`，只管理 `default`。调整管理范围时同时修改 Deployment 的 `--watch-namespace` 和工作负载 RoleBinding。旧版同名 ClusterRoleBinding 需要在确认新绑定生效后单独移除，重新 apply 不会删除它。
 - AdminServer Service 限于 ClusterIP。默认管理路径核对 Zab 阶段与 leader 身份，关闭 AdminServer 时，观测改用白名单中的 4lw `srvr` 和 ZooKeeper 事务 epoch。
 

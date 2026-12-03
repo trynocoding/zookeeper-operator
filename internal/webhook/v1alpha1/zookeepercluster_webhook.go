@@ -15,6 +15,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -39,7 +40,9 @@ func (v *ZookeeperClusterValidator) ValidateCreate(_ context.Context, obj runtim
 	if err != nil {
 		return nil, err
 	}
-	return nil, invalid(zk, validateSpec(&zk.Spec))
+	errs := validateName(zk)
+	errs = append(errs, validateSpec(&zk.Spec)...)
+	return nil, invalid(zk, errs)
 }
 
 // ValidateUpdate implements webhook.CustomValidator.
@@ -82,6 +85,18 @@ func invalid(zk *zkv1.ZookeeperCluster, errs field.ErrorList) error {
 	return apierrors.NewInvalid(schema.GroupKind{Group: zkv1.GroupVersion.Group, Kind: kind}, zk.Name, errs)
 }
 
+func validateName(zk *zkv1.ZookeeperCluster) field.ErrorList {
+	var errs field.ErrorList
+	path := field.NewPath("metadata", "name")
+	if len(zk.Name) > build.MaxClusterNameLength {
+		errs = append(errs, field.TooLong(path, zk.Name, build.MaxClusterNameLength))
+	}
+	if problems := validation.IsDNS1035Label(zk.Name); len(problems) > 0 {
+		errs = append(errs, field.Invalid(path, zk.Name, strings.Join(problems, "; ")))
+	}
+	return errs
+}
+
 func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 	var errs field.ErrorList
 	configPath := field.NewPath("spec", "config")
@@ -105,8 +120,8 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 		errs = append(errs, renderError(configPath, cfg, err))
 	}
 	if err := build.ValidateJVMOptions(spec.JVM.ExtraOptions); err != nil {
-		errs = append(errs, field.Invalid(field.NewPath("spec", "jvm", "extraOptions"),
-			spec.JVM.ExtraOptions, err.Error()))
+		// Do not echo the option value: it may contain a superuser digest.
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "jvm", "extraOptions"), err.Error()))
 	}
 	if spec.Observability.Metrics.ServiceMonitor || spec.Observability.Metrics.PrometheusRule {
 		errs = append(errs, field.Invalid(field.NewPath("spec", "observability", "metrics"),

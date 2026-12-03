@@ -164,6 +164,69 @@ func TestSeedUsesRecoveryReplicasWithoutStatefulSet(t *testing.T) {
 	}
 }
 
+func TestDisruptionFloorProtectsUnsyncedVoter(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(3)
+	obs := &observed{sts: testSts(3), config: &ensemble.Config{Version: 42}}
+	for id := int32(1); id <= 3; id++ {
+		obs.config.Members = append(obs.config.Members, member(id, zk, r.ClusterDomain))
+		name := fmt.Sprintf("%s-%d", zk.Name, id-1)
+		obs.pods = append(obs.pods, readyPod(name, "h"))
+		status := ensemble.MemberStatus{ID: id, PodName: name, Role: "follower", Reachable: true, Synced: true}
+		if id == 1 {
+			status.Role = "leader"
+		}
+		if id == 3 {
+			status.Synced = false
+		}
+		obs.members = append(obs.members, status)
+	}
+	if got := disruptionFloor(zk, obs, 3); got != 3 {
+		t.Fatalf("disruption floor = %d, want 3 when one Ready voter is not synced", got)
+	}
+}
+
+func TestDisruptionFloorBlocksNotReadyEvictionWithoutVerifiedQuorum(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(3)
+	for _, tc := range []struct {
+		name          string
+		ready, pods   int32
+		unowned, want int32
+	}{
+		{"one Ready", 1, 3, 0, 4},
+		{"two Ready, only one verified", 2, 3, 0, 4},
+		{"all Ready, only one verified", 3, 3, 0, 4},
+		{"one pod still missing", 1, 2, 0, 4},
+		{"unowned pod matching the selector", 1, 3, 1, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			obs := planObserved(r, zk, 3, 3, tc.ready)
+			obs.unownedPods = tc.unowned
+			for i := 1; i < len(obs.members); i++ {
+				obs.members[i].Synced = false
+			}
+			for ordinal := tc.ready; ordinal < tc.pods; ordinal++ {
+				obs.pods = append(obs.pods, stalePod(fmt.Sprintf("zk-%d", ordinal), "old", "h", false))
+			}
+			if got := disruptionFloor(zk, obs, 3); got != tc.want {
+				t.Fatalf("disruption floor = %d, want %d while only one committed voter is verified", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDisruptionFloorIgnoresTerminatingPod(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(3)
+	obs := planObserved(r, zk, 3, 3, 3)
+	now := metav1.Now()
+	obs.pods[2].DeletionTimestamp = &now
+	if got := disruptionFloor(zk, obs, 3); got != 2 {
+		t.Fatalf("disruption floor = %d, want 2 when a terminating pod is not counted as healthy", got)
+	}
+}
+
 func TestDisruptionFloorUsesCommittedMembership(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
 	zk := testZk(3)

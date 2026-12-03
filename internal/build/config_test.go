@@ -103,6 +103,51 @@ func TestBuildRejectsSecurityJVMOverrides(t *testing.T) {
 	}
 }
 
+func TestBuildRejectsWhitespaceJVMOverride(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.JVM.ExtraOptions = []string{"-Dfoo=1 -Dzookeeper.skipACL=yes"}
+	_, err := Build(BuildInput{Cluster: zc, Seed: SeedMembers(zc, "cluster.local"), ClusterDomain: "cluster.local", Replicas: 3})
+	if err == nil {
+		t.Fatal("an embedded protected option must be rejected")
+	}
+	if strings.Contains(err.Error(), "skipACL") {
+		t.Fatalf("error leaked the option value: %v", err)
+	}
+}
+
+func TestValidateJVMOptionsRejectsSuperDigestWithoutValue(t *testing.T) {
+	if err := ValidateJVMOptions([]string{"-Dzookeeper.DigestAuthenticationProvider.superDigest"}); err == nil {
+		t.Fatal("the superDigest property must be rejected with or without a value")
+	}
+}
+
+func TestBuildWritesRecoveryRequiredKey(t *testing.T) {
+	zc := testCluster()
+	zc.Status.RecoveryReplicas = 3
+	res, err := Build(BuildInput{Cluster: zc, Seed: SeedMembers(zc, "cluster.local"), ClusterDomain: "cluster.local", Replicas: 3})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	if res.ConfigMap.Data[RecoveryRequiredKey] != "true" {
+		t.Fatalf("recovery key = %q, want true", res.ConfigMap.Data[RecoveryRequiredKey])
+	}
+	script := res.StatefulSet.Spec.Template.Spec.InitContainers[0].Args[0]
+	if !strings.Contains(script, "recovery requires an existing dynamic configuration") {
+		t.Fatal("init script is missing the recovery bootstrap guard")
+	}
+	if !strings.Contains(script, "refusing to overwrite") {
+		t.Fatal("init script is missing the myid mismatch guard")
+	}
+}
+
+func TestBuildRejectsLongClusterName(t *testing.T) {
+	zc := testCluster()
+	zc.Name = strings.Repeat("a", MaxClusterNameLength+1)
+	if _, err := Build(BuildInput{Cluster: zc, Seed: SeedMembers(zc, "cluster.local"), ClusterDomain: "cluster.local", Replicas: 3}); err == nil {
+		t.Fatal("a name that cannot produce a valid Service name must be rejected")
+	}
+}
+
 func TestRenderZooCfgPurgeInterval(t *testing.T) {
 	zc := testCluster()
 	zc.Spec.Config.Autopurge.PurgeInterval = "90m"

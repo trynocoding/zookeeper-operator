@@ -108,6 +108,58 @@ func TestComputeStatusConfigurationNotReady(t *testing.T) {
 	}
 }
 
+func TestComputeStatusRecoveryPending(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(3)
+	zk.Status.RecoveryReplicas = 3
+	zk.Status.RecoveryVersion = "2"
+	op := v1alpha1.OperationStatus{Type: v1alpha1.OperationTypeNone, Phase: v1alpha1.OperationPhasePlanning}
+	status := r.computeStatus(zk, healthyObserved(), &build.Resources{ConfigHash: "h"}, op)
+	if meta.IsStatusConditionTrue(status.Conditions, ConditionAvailable) {
+		t.Fatal("Available must be false while the recovery version differs")
+	}
+	condition := meta.FindStatusCondition(status.Conditions, ConditionAvailable)
+	if condition == nil || condition.Reason != "RecoveryPending" {
+		t.Fatalf("Available reason = %+v, want RecoveryPending", condition)
+	}
+	if !meta.IsStatusConditionTrue(status.Conditions, ConditionProgressing) {
+		t.Fatal("Progressing should be true during recovery")
+	}
+
+	zk.Status.RecoveryVersion = "1"
+	if !recoverySatisfied(zk, healthyObserved()) {
+		t.Fatal("matching count/version/serving members should satisfy recovery")
+	}
+	status = r.computeStatus(zk, healthyObserved(), &build.Resources{ConfigHash: "h"}, op)
+	if !meta.IsStatusConditionTrue(status.Conditions, ConditionAvailable) {
+		t.Fatal("Available should recover once the recorded membership is satisfied")
+	}
+}
+
+func TestComputeStatusStoppedBeatsRecoveryPending(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	zk := testZk(3)
+	zk.Spec.Operation.Stopped = true
+	zk.Status.RecoveryReplicas = 3
+	zk.Status.RecoveryVersion = "2"
+	status := r.computeStatus(zk, healthyObserved(), nil, v1alpha1.OperationStatus{})
+	condition := meta.FindStatusCondition(status.Conditions, ConditionAvailable)
+	if condition == nil || condition.Reason != "Stopped" {
+		t.Fatalf("Available reason = %+v, want Stopped", condition)
+	}
+}
+
+func TestRecoverySatisfiedCaseInsensitiveVersion(t *testing.T) {
+	zk := testZk(3)
+	zk.Status.RecoveryReplicas = 3
+	zk.Status.RecoveryVersion = "2A"
+	obs := healthyObserved()
+	obs.config.Version = 42
+	if !recoverySatisfied(zk, obs) {
+		t.Fatal("hex recovery version comparison must be case-insensitive")
+	}
+}
+
 func TestComputeStatusOperation(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
 	zk := testZk(3)

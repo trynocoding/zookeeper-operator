@@ -48,12 +48,23 @@ func MergeLabels(maps ...map[string]string) map[string]string {
 }
 
 // LabelValue sanitizes an arbitrary string into a valid Kubernetes label value.
+// The result is ASCII-only, so truncation cannot split a multi-byte rune.
 func LabelValue(value string) string {
 	value = strings.TrimSpace(value)
-	replacer := strings.NewReplacer(":", "-", "@", "-", "/", "-", "+", "-", " ", "-")
-	value = replacer.Replace(value)
+	value = strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '-', r == '_', r == '.':
+			return r
+		default:
+			return '-'
+		}
+	}, value)
+	value = strings.Trim(value, "-_.")
 	if len(value) > 63 {
-		value = value[:63]
+		value = strings.TrimRight(value[:63], "-_.")
 	}
 	return value
 }

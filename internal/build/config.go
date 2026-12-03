@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/ensemble"
@@ -137,11 +138,21 @@ func validFourLetterCommand(value string) bool {
 
 // ValidateJVMOptions rejects options that would override operator-managed
 // security properties such as the superuser digest or ACL enforcement.
+//
+// Each element must be a single JVM argument. zkServer.sh expands the joined
+// SERVER_JVMFLAGS value unquoted, so whitespace inside an element would be
+// re-split by the shell and could smuggle a protected -D option past the
+// prefix checks below.
 func ValidateJVMOptions(options []string) error {
-	for _, option := range options {
-		if strings.HasPrefix(option, "-Dzookeeper.skipACL") ||
+	for i, option := range options {
+		if strings.IndexFunc(option, unicode.IsSpace) >= 0 {
+			return fmt.Errorf("jvm.extraOptions[%d] must not contain whitespace", i)
+		}
+		if option == "-Dzookeeper.skipACL" ||
+			strings.HasPrefix(option, "-Dzookeeper.skipACL=") ||
+			option == "-Dzookeeper.DigestAuthenticationProvider.superDigest" ||
 			strings.HasPrefix(option, "-Dzookeeper.DigestAuthenticationProvider.superDigest=") {
-			return fmt.Errorf("jvm.extraOptions must not override operator-managed security properties: %q", option)
+			return fmt.Errorf("jvm.extraOptions[%d] must not override operator-managed security properties", i)
 		}
 	}
 	return nil

@@ -46,6 +46,9 @@ type BuildInput struct {
 // clock or global state is consulted.
 func Build(in BuildInput) (*Resources, error) {
 	c := in.Cluster
+	if err := ValidateGeneratedNames(c); err != nil {
+		return nil, err
+	}
 	if err := ValidateJVMOptions(c.Spec.JVM.ExtraOptions); err != nil {
 		return nil, err
 	}
@@ -69,14 +72,13 @@ func Build(in BuildInput) (*Resources, error) {
 			DynamicConfigSeedKey: seed,
 		},
 	}
+	if c.Status.RecoveryReplicas != 0 {
+		cm.Data[RecoveryRequiredKey] = "true"
+	}
 
 	res := &Resources{
-		ConfigMap: cm,
-		StaticConfig: &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{Name: StaticConfigMapName(c, configHash), Namespace: c.Namespace, Labels: CommonLabels(c)},
-			Immutable:  ptr(true),
-			Data:       map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback},
-		},
+		ConfigMap:           cm,
+		StaticConfig:        StaticConfigMap(c, configHash, zooCfg, logback),
 		HeadlessService:     headlessService(c),
 		ClientService:       clientService(c),
 		AdminService:        adminService(c),
@@ -91,6 +93,15 @@ func Build(in BuildInput) (*Resources, error) {
 		res.Discovery = discovery
 	}
 	return res, nil
+}
+
+// StaticConfigMap renders only the fields the Operator manages for a pinned config.
+func StaticConfigMap(c *v1alpha1.ZookeeperCluster, hash, zooCfg, logback string) *corev1.ConfigMap {
+	return &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: StaticConfigMapName(c, hash), Namespace: c.Namespace, Labels: CommonLabels(c)},
+		Immutable:  ptr(true),
+		Data:       map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback},
+	}
 }
 
 func headlessService(c *v1alpha1.ZookeeperCluster) *corev1.Service {

@@ -1,0 +1,201 @@
+package controller
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
+
+	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
+	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
+)
+
+func TestAPIServer(t *testing.T) {
+	assets := os.Getenv("KUBEBUILDER_ASSETS")
+	if assets == "" {
+		t.Skip("set KUBEBUILDER_ASSETS to run against a local envtest API server")
+	}
+	useExistingCluster := false
+	env := &envtest.Environment{BinaryAssetsDirectory: assets, UseExistingCluster: &useExistingCluster}
+	cfg, err := env.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := env.Stop(); err != nil {
+			t.Error(err)
+		}
+	})
+	cfg.Timeout = 10 * time.Second
+	scheme := testScheme(t)
+	if err := policyv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	kube, err := client.New(cfg, client.Options{Scheme: scheme})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &ClusterReconciler{Client: kube, Scheme: scheme, ClusterDomain: "cluster.local"}
+	t.Run("apply pinned config through resize and recovery", func(t *testing.T) { testApplyPinnedConfig(t, r) })
+	t.Run("block drain below verified quorum", func(t *testing.T) { testNotReadyEviction(t, r) })
+}
+
+func buildForAPIServer(t *testing.T, zk *v1alpha1.ZookeeperCluster, replicas, floor int32) *build.Resources {
+	t.Helper()
+	res, err := build.Build(build.BuildInput{Cluster: zk, ClusterDomain: "cluster.local", Replicas: replicas, DisruptionFloor: floor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func testApplyPinnedConfig(t *testing.T, r *ClusterReconciler) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	zk := testZk(3)
+	zk.UID = "6f99653a-32ab-4802-a10e-fac3bdcb3835"
+	zk.Spec.Config.AdminServer.Port = 8080
+	zk.Spec.Config.Metrics.Port = 7000
+	zk.Spec.Storage.Data.Size = resource.MustParse("1Gi")
+	running := buildForAPIServer(t, zk, 3, 2)
+	if err := r.apply(ctx, zk, running); err != nil {
+		t.Fatal(err)
+	}
+	staticKey := client.ObjectKeyFromObject(running.StaticConfig)
+	var static corev1.ConfigMap
+	if err := r.Get(ctx, staticKey, &static); err != nil {
+		t.Fatal(err)
+	}
+	if len(static.ManagedFields) == 0 {
+		t.Fatal("test requires an existing ConfigMap with server-managed fields")
+	}
+	staticUID := static.UID
+	const foreignAnnotation = "test.zookeeper.operator.io/note"
+	setNote := func(note string) error {
+		other := &corev1.ConfigMap{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: staticKey.Name, Namespace: staticKey.Namespace,
+				Annotations: map[string]string{foreignAnnotation: note},
+			},
+		}
+		return r.Patch(ctx, other, client.Apply, client.FieldOwner("apiserver-test-client"))
+	}
+	if err := setNote("keep"); err != nil {
+		t.Fatal(err)
+	}
+
+	stsKey := client.ObjectKeyFromObject(running.StatefulSet)
+	for _, next := range []int32{4, 3, 0, 3} {
+		var liveSTS appsv1.StatefulSet
+		if err := r.Get(ctx, stsKey, &liveSTS); err != nil {
+			t.Fatal(err)
+		}
+		if next == 0 {
+			zk.Status.RecoveryReplicas = statefulReplicas(&liveSTS)
+		}
+		from := statefulReplicas(&liveSTS)
+		desired := buildForAPIServer(t, zk, next, 3)
+		if err := r.keepRunningRevision(ctx, zk, &liveSTS, desired, next == 0); err != nil {
+			t.Fatalf("preserving running revision for %d -> %d: %v", from, next, err)
+		}
+		if err := r.apply(ctx, zk, desired); err != nil {
+			t.Fatalf("applying resources for %d -> %d: %v", from, next, err)
+		}
+		if err := r.Get(ctx, stsKey, &liveSTS); err != nil {
+			t.Fatal(err)
+		}
+		if got := statefulReplicas(&liveSTS); got != next {
+			t.Fatalf("applied replica count = %d, want %d", got, next)
+		}
+	}
+
+	if err := r.Get(ctx, staticKey, &static); err != nil {
+		t.Fatal(err)
+	}
+	if static.UID != staticUID || static.Annotations[foreignAnnotation] != "keep" {
+		t.Fatal("pinned ConfigMap must survive resize and recovery with its externally managed annotation intact")
+	}
+	// The other client must still be able to change its annotation without a conflict.
+	if err := setNote("updated"); err != nil {
+		t.Fatalf("annotation field ownership was taken by the operator: %v", err)
+	}
+}
+
+func testNotReadyEviction(t *testing.T, r *ClusterReconciler) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	zk := testZk(3)
+	zk.Name = "pdb-check"
+	obs := planObserved(r, zk, 3, 3, 1)
+	var victim *corev1.Pod
+	for ordinal := range 3 {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", zk.Name, ordinal), Namespace: zk.Namespace, Labels: build.SelectorLabels(zk)},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "zk", Image: "zookeeper:3.9.7"}}},
+		}
+		if err := r.Create(ctx, pod); err != nil {
+			t.Fatal(err)
+		}
+		ready := corev1.ConditionFalse
+		if ordinal == 0 {
+			ready = corev1.ConditionTrue
+		}
+		pod.Status.Phase = corev1.PodRunning
+		pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodReady, Status: ready}}
+		if err := r.Status().Update(ctx, pod); err != nil {
+			t.Fatal(err)
+		}
+		if ordinal == 0 {
+			obs.pods[0] = *pod
+		} else {
+			obs.pods = append(obs.pods, *pod)
+			victim = pod
+		}
+	}
+	pdb := buildForAPIServer(t, zk, 3, disruptionFloor(zk, obs, 3)).PodDisruptionBudget
+	if err := r.Create(ctx, pdb); err != nil {
+		t.Fatal(err)
+	}
+	evict := func() error {
+		t.Helper()
+		// envtest has no disruption controller; supply the status it would compute.
+		pdb.Status = policyv1.PodDisruptionBudgetStatus{
+			ObservedGeneration: pdb.Generation, ExpectedPods: 3, CurrentHealthy: 1,
+			DesiredHealthy: pdb.Spec.MinAvailable.IntVal, DisruptionsAllowed: 0,
+		}
+		if err := r.Status().Update(ctx, pdb); err != nil {
+			t.Fatal(err)
+		}
+		return r.SubResource("eviction").Create(ctx, victim, &policyv1.Eviction{
+			ObjectMeta:    metav1.ObjectMeta{Name: victim.Name, Namespace: victim.Namespace},
+			DeleteOptions: &metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}},
+		})
+	}
+	if err := evict(); !apierrors.IsTooManyRequests(err) {
+		t.Fatalf("generated PDB should block eviction of a running NotReady voter, got %v", err)
+	}
+	// Control: at equality, the same API admits this eviction even with zero budget.
+	minAvailable := intstr.FromInt32(1)
+	pdb.Spec.MinAvailable = &minAvailable
+	if err := r.Update(ctx, pdb); err != nil {
+		t.Fatal(err)
+	}
+	if err := evict(); err != nil {
+		t.Fatalf("control eviction with currentHealthy == desiredHealthy should pass: %v", err)
+	}
+}

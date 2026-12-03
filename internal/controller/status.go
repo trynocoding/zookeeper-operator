@@ -213,7 +213,8 @@ func (r *ClusterReconciler) conditions(
 	conditions := append([]metav1.Condition(nil), zk.Status.Conditions...)
 	generation := zk.Generation
 	stopped := zk.Spec.Operation.Stopped
-	availableNow := available(obs, zk) && !stopped
+	recoveryPending := !stopped && zk.Status.RecoveryReplicas != 0 && !recoverySatisfied(zk, obs)
+	availableNow := available(obs, zk) && !stopped && !recoveryPending
 	previouslyAvailable := meta.IsStatusConditionTrue(zk.Status.Conditions, ConditionAvailable)
 	configReady := configurationReady(zk, obs, res)
 	opActive := operationActive(op)
@@ -222,6 +223,9 @@ func (r *ClusterReconciler) conditions(
 		readyVoting(obs), quorumOf(obs, zk), leaderPod(obs))
 	if stopped {
 		availableMessage = "cluster is stopped by spec.operation.stopped"
+	} else if recoveryPending {
+		availableMessage = fmt.Sprintf("waiting for recorded recovery membership: %d/%d voters ready, version %q, leader %q",
+			readyVoting(obs), zk.Status.RecoveryReplicas, zk.Status.RecoveryVersion, leaderPod(obs))
 	} else if !availableNow {
 		availableMessage = fmt.Sprintf("waiting for quorum: %d ready, %d/%d members, leader %q",
 			readyVoting(obs), readyCount(obs), len(obs.pods), leaderPod(obs))
@@ -229,6 +233,8 @@ func (r *ClusterReconciler) conditions(
 	availableReason := reason(availableNow, "QuorumFormed", "QuorumNotFormed")
 	if stopped {
 		availableReason = "Stopped"
+	} else if recoveryPending {
+		availableReason = "RecoveryPending"
 	}
 	meta.SetStatusCondition(&conditions, metav1.Condition{
 		Type:               ConditionAvailable,

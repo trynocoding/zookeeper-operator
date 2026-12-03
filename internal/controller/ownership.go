@@ -78,6 +78,10 @@ func preserveClaimTemplateIdentity(live, desired *appsv1.StatefulSet) {
 }
 
 func (r *ClusterReconciler) checkBootstrapPVCs(ctx context.Context, zk *v1alpha1.ZookeeperCluster) error {
+	recovery := zk.Status.RecoveryReplicas
+	if recovery < 0 || recovery > 255 {
+		return fmt.Errorf("status.recoveryReplicas must be between 0 and 255, got %d", recovery)
+	}
 	var claims corev1.PersistentVolumeClaimList
 	if err := r.liveReader().List(ctx, &claims, client.InNamespace(zk.Namespace), client.MatchingLabelsSelector{
 		Selector: labels.SelectorFromSet(build.SelectorLabels(zk)),
@@ -86,32 +90,78 @@ func (r *ClusterReconciler) checkBootstrapPVCs(ctx context.Context, zk *v1alpha1
 	}
 	for i := range claims.Items {
 		claim := &claims.Items[i]
-		if zk.Status.RecoveryReplicas != 0 && pvcBelongsTo(zk, claim) {
+		if recovery != 0 && pvcBelongsTo(zk, claim) {
 			// A trusted recovery record authorizes reusing this cluster's volumes.
 			continue
 		}
 		return fmt.Errorf("existing PVC %s requires explicit recovery before creating a StatefulSet", claim.Name)
 	}
 	limit := zk.Spec.Replicas
-	if zk.Status.RecoveryReplicas > limit {
-		limit = zk.Status.RecoveryReplicas
+	if recovery > limit {
+		limit = recovery
 	}
 	for ordinal := int32(0); ordinal < limit; ordinal++ {
-		for _, name := range []string{build.DataVolumeName, build.TransactionLogVolumeName} {
-			if name == build.TransactionLogVolumeName && zk.Spec.Storage.TransactionLog == nil {
-				continue
-			}
+		for _, name := range expectedVolumeNames(zk) {
 			key := client.ObjectKey{Namespace: zk.Namespace, Name: name + "-" + build.PodName(zk, ordinal)}
 			var claim corev1.PersistentVolumeClaim
-			if err := r.liveReader().Get(ctx, key, &claim); err == nil {
-				if zk.Status.RecoveryReplicas != 0 && pvcBelongsTo(zk, &claim) {
+			err := r.liveReader().Get(ctx, key, &claim)
+			switch {
+			case err == nil:
+				required := recovery != 0 && ordinal < recovery
+				if required && !claim.DeletionTimestamp.IsZero() {
+					return fmt.Errorf("recorded recovery PVC %s is being deleted", claim.Name)
+				}
+				if recovery != 0 && pvcBelongsTo(zk, &claim) {
 					continue
 				}
 				return fmt.Errorf("existing PVC %s requires explicit recovery before creating a StatefulSet", claim.Name)
-			} else if !apierrors.IsNotFound(err) {
+			case apierrors.IsNotFound(err):
+				if recovery != 0 && ordinal < recovery {
+					return fmt.Errorf("recorded recovery requires PVC %s to exist; restore the original volume before resuming", key.Name)
+				}
+				continue
+			default:
 				return err
 			}
 		}
 	}
 	return nil
+}
+
+// checkScaleUpPVCs verifies PVCs that already exist for new ordinals. Missing
+// PVCs are fine: the StatefulSet controller creates them from the templates.
+func (r *ClusterReconciler) checkScaleUpPVCs(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet, from, to int32) error {
+	if sts == nil || to <= from {
+		return nil
+	}
+	for i := range sts.Spec.VolumeClaimTemplates {
+		template := &sts.Spec.VolumeClaimTemplates[i]
+		for ordinal := from; ordinal < to; ordinal++ {
+			name := template.Name + "-" + build.PodName(zk, ordinal)
+			var claim corev1.PersistentVolumeClaim
+			err := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: name}, &claim)
+			switch {
+			case apierrors.IsNotFound(err):
+				continue
+			case err != nil:
+				return err
+			case !claim.DeletionTimestamp.IsZero():
+				return fmt.Errorf("PVC %s is being deleted; wait for deletion before scaling up", name)
+			case !pvcBelongsTo(zk, &claim):
+				return fmt.Errorf("PVC %s already exists and is not owned by %s (expected label %s=%s); label or remove it explicitly", name, zk.Name, build.ClusterUIDLabel, zk.UID)
+			}
+		}
+	}
+	return nil
+}
+
+func expectedVolumeNames(zk *v1alpha1.ZookeeperCluster) []string {
+	names := make([]string, 0, 2)
+	if !zk.Spec.Storage.Data.Ephemeral {
+		names = append(names, build.DataVolumeName)
+	}
+	if zk.Spec.Storage.TransactionLog != nil && !zk.Spec.Storage.TransactionLog.Ephemeral {
+		names = append(names, build.TransactionLogVolumeName)
+	}
+	return names
 }

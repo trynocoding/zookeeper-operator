@@ -44,7 +44,7 @@ func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) p
 	allServing := readyVoting(obs) == int(count) && leaderPod(obs) != ""
 
 	if zk.Status.RecoveryReplicas != 0 && !zk.Spec.Operation.Stopped {
-		if count != zk.Status.RecoveryReplicas || version != zk.Status.RecoveryVersion || !allServing {
+		if !recoverySatisfied(zk, obs) {
 			return wait("waiting for the recorded recovery membership to form")
 		}
 		return plannedAction{kind: actionClearRecovery, stsReplicas: current}
@@ -81,7 +81,7 @@ func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) p
 		return wait("waiting for the current membership transition to complete")
 	case hasExcessPods(obs, current):
 		return wait("waiting for the removed Pod to exit")
-	case zk.Spec.Operation.Stopped && zk.Status.RecoveryReplicas == current && zk.Status.RecoveryVersion == version:
+	case zk.Spec.Operation.Stopped && zk.Status.RecoveryReplicas == current && strings.EqualFold(zk.Status.RecoveryVersion, version):
 		return resize(0)
 	case zk.Spec.Operation.Stopped && !available(obs, zk):
 		return wait("waiting for a leader and voting quorum before recording recovery membership")
@@ -96,6 +96,39 @@ func (r *ClusterReconciler) plan(zk *v1alpha1.ZookeeperCluster, obs *observed) p
 	default:
 		return plannedAction{kind: actionNone, stsReplicas: current}
 	}
+}
+
+// shouldPrioritizeMembership allows a pending scale-up to proceed while an
+// upgrade is active when the rollout cannot make progress because there is no
+// quorum headroom. Scaling up adds voters, so it is safe to do first.
+func (r *ClusterReconciler) shouldPrioritizeMembership(zk *v1alpha1.ZookeeperCluster, obs *observed, plan plannedAction) bool {
+	if zk.Status.Operation.Phase == v1alpha1.OperationPhaseWaitingForApproval || obs.config == nil {
+		return false
+	}
+	current := statefulReplicas(obs.sts)
+	switch plan.kind {
+	case actionSaveJoin:
+	case actionResize:
+		if plan.stsReplicas <= current {
+			return false
+		}
+	default:
+		return false
+	}
+	quorum := int(v1alpha1.Quorum(votingSize(obs.config)))
+	return readyVoting(obs)-1 < quorum
+}
+
+// canForceRollout reports whether a waiting plan should be turned into a
+// targeted restart of a stale pod after the known-good template is published.
+func (r *ClusterReconciler) canForceRollout(zk *v1alpha1.ZookeeperCluster, obs *observed, plan plannedAction, desiredRevision string) bool {
+	if zk.Spec.Operation.Stopped || plan.kind != actionWait || obs.config == nil || obs.sts == nil || zk.Status.RecoveryReplicas != 0 {
+		return false
+	}
+	if !r.expectedMembership(zk, obs) || hasExcessPods(obs, statefulReplicas(obs.sts)) {
+		return false
+	}
+	return safeStalePod(obs, desiredRevision, zk.Status.PendingJoin, allowDowntimeRestart(zk), statefulReplicas(obs.sts)) != nil
 }
 
 func (r *ClusterReconciler) expectedMembership(zk *v1alpha1.ZookeeperCluster, obs *observed) bool {
@@ -151,4 +184,18 @@ func membershipOperationActive(op v1alpha1.OperationStatus) bool {
 		return false
 	}
 	return op.Type == v1alpha1.OperationTypeScaleUp || op.Type == v1alpha1.OperationTypeScaleDown
+}
+
+// recoverySatisfied reports whether the live ensemble matches the membership
+// and configuration version recorded before the cluster was stopped.
+func recoverySatisfied(zk *v1alpha1.ZookeeperCluster, obs *observed) bool {
+	if zk.Status.RecoveryReplicas == 0 || obs.config == nil {
+		return false
+	}
+	count := int32(len(obs.config.Members))
+	version := strconv.FormatInt(obs.config.Version, 16)
+	return count == zk.Status.RecoveryReplicas &&
+		strings.EqualFold(version, zk.Status.RecoveryVersion) &&
+		readyVoting(obs) == int(count) &&
+		leaderPod(obs) != ""
 }

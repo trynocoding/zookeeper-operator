@@ -2,6 +2,7 @@ package v1alpha1
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -10,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	zkv1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
+	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
 )
 
 func validCluster() *zkv1.ZookeeperCluster {
@@ -96,6 +98,36 @@ func TestValidateCreateRejectsJVMSecurityOverride(t *testing.T) {
 	zk.Spec.JVM.ExtraOptions = []string{"-Dzookeeper.skipACL=yes"}
 	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
 		t.Fatal("expected JVM security override to be rejected")
+	}
+}
+
+func TestValidateCreateRejectsWhitespaceJVMOverrideWithoutLeakingValue(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	zk := validCluster()
+	zk.Spec.JVM.ExtraOptions = []string{"-Dfoo=1 -Dzookeeper.skipACL=yes"}
+	_, err := validator.ValidateCreate(context.Background(), zk)
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("error = %v, want an Invalid API error", err)
+	}
+	if strings.Contains(err.Error(), "skipACL") || strings.Contains(err.Error(), "extraOptions[") == false {
+		t.Fatalf("error should identify the index without echoing the value: %v", err)
+	}
+}
+
+func TestValidateCreateRejectsLongAndDottedNames(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	zk := validCluster()
+	zk.Name = strings.Repeat("a", build.MaxClusterNameLength+1)
+	if _, err := validator.ValidateCreate(context.Background(), zk); !apierrors.IsInvalid(err) {
+		t.Fatalf("over-long name error = %v, want Invalid", err)
+	}
+	zk.Name = "zk.example"
+	if _, err := validator.ValidateCreate(context.Background(), zk); !apierrors.IsInvalid(err) {
+		t.Fatalf("dotted name error = %v, want Invalid", err)
+	}
+	zk.Name = strings.Repeat("a", build.MaxClusterNameLength)
+	if _, err := validator.ValidateCreate(context.Background(), zk); err != nil {
+		t.Fatalf("%d-character DNS name rejected: %v", build.MaxClusterNameLength, err)
 	}
 }
 

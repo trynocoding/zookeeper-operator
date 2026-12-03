@@ -62,6 +62,13 @@ case "$ordinal" in
   ''|*[!0-9]*) echo "invalid pod ordinal: $HOSTNAME" >&2; exit 1 ;;
 esac
 MYID=$((ordinal + 1))
+if [ -f /data/myid ]; then
+  existing="$(cat /data/myid)"
+  if [ "$existing" != "$MYID" ]; then
+    echo "data volume myid $existing does not match pod ordinal $MYID; refusing to overwrite" >&2
+    exit 1
+  fi
+fi
 printf '%s\n' "$MYID" > /data/myid
 
 # ZooKeeper writes the next/versioned dynamic config next to the *static* config
@@ -95,6 +102,10 @@ if [ -f /config/join-id ] && [ "$(cat /config/join-id)" = "$MYID" ]; then
     SEED=/config/zoo.cfg.dynamic.join
     RESET=1
   fi
+fi
+if [ -f /config/recovery-required ] && [ "$(cat /config/recovery-required)" = "true" ] && [ "$RESET" = "1" ]; then
+  echo "recovery requires an existing dynamic configuration on the data volume; refusing to bootstrap a new ensemble" >&2
+  exit 1
 fi
 if [ "$RESET" = "1" ]; then
   cp /static-config/zoo.cfg /data/conf/zoo.cfg
