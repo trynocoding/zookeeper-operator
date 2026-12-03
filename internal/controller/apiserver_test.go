@@ -62,6 +62,7 @@ func TestAPIServer(t *testing.T) {
 	r := &ClusterReconciler{Client: kube, Scheme: scheme, ClusterDomain: "cluster.local"}
 	t.Run("apply pinned config through resize and recovery", func(t *testing.T) { testApplyPinnedConfig(t, r) })
 	t.Run("block drain below verified quorum", func(t *testing.T) { testNotReadyEviction(t, r) })
+	t.Run("apply disabled ports through server-side apply", func(t *testing.T) { testDisabledPortsApply(t, r) })
 	t.Run("preserve explicit false and zero values through finalizer patches", func(t *testing.T) {
 		testFinalizerPreservesZeroValues(t, r)
 	})
@@ -80,6 +81,42 @@ func buildForAPIServer(t *testing.T, zk *v1alpha1.ZookeeperCluster, replicas, fl
 		t.Fatal(err)
 	}
 	return res
+}
+
+func testDisabledPortsApply(t *testing.T, r *ClusterReconciler) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	zk := testZk(3)
+	zk.Name = "disabled-ports"
+	zk.UID = "a63c87ca-6ef1-49b7-ae13-d46a74bb6895"
+	zk.Spec.Config.AdminServer.Port = v1alpha1.DefaultAdminPort
+	zk.Spec.Config.Metrics.Port = v1alpha1.DefaultMetricsPort
+	zk.Spec.Storage.Data.Size = resource.MustParse("1Gi")
+	if err := r.apply(ctx, zk, buildForAPIServer(t, zk, 3, 2)); err != nil {
+		t.Fatal(err)
+	}
+
+	disabled := false
+	zk.Spec.Config.AdminServer.Enabled, zk.Spec.Config.Metrics.Enabled = &disabled, &disabled
+	zk.Spec.Config.AdminServer.Port, zk.Spec.Config.Metrics.Port = v1alpha1.DefaultClientPort, v1alpha1.DefaultClientPort
+	desired := buildForAPIServer(t, zk, 3, 2)
+	if err := r.apply(ctx, zk, desired); err != nil {
+		t.Fatalf("disable admin and metrics with colliding inactive ports: %v", err)
+	}
+	var service corev1.Service
+	if err := r.Get(ctx, client.ObjectKeyFromObject(desired.HeadlessService), &service); err != nil {
+		t.Fatal(err)
+	}
+	if len(service.Spec.Ports) != 3 {
+		t.Errorf("expected only client, quorum and election ports, got %v", service.Spec.Ports)
+	}
+	var sts appsv1.StatefulSet
+	if err := r.Get(ctx, client.ObjectKeyFromObject(desired.StatefulSet), &sts); err != nil {
+		t.Fatal(err)
+	}
+	if ports := sts.Spec.Template.Spec.Containers[0].Ports; len(ports) != 3 {
+		t.Errorf("expected only client, quorum and election container ports, got %v", ports)
+	}
 }
 
 func testApplyPinnedConfig(t *testing.T, r *ClusterReconciler) {

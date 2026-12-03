@@ -241,6 +241,71 @@ func TestBuildStatefulSet(t *testing.T) {
 	}
 }
 
+func TestBuildAdvertisesOnlyEnabledPorts(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		admin, metrics bool
+	}{
+		{"only admin", true, false},
+		{"only metrics", false, true},
+		{"both disabled", false, false},
+		{"both enabled", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			zc := testCluster()
+			zc.Spec.Config.AdminServer.Enabled = boolPtr(tc.admin)
+			zc.Spec.Config.Metrics.Enabled = boolPtr(tc.metrics)
+			// A disabled port can overlap an enabled port or a fixed ZooKeeper port.
+			if !tc.admin {
+				zc.Spec.Config.AdminServer.Port = v1alpha1.DefaultClientPort
+			}
+			if !tc.metrics {
+				zc.Spec.Config.Metrics.Port = zc.Spec.Config.AdminServer.Port
+			}
+			res, err := Build(BuildInput{Cluster: zc, Replicas: 3})
+			if err != nil {
+				t.Fatal(err)
+			}
+			services := map[string]int32{}
+			for _, p := range res.HeadlessService.Spec.Ports {
+				services[p.Name] = p.Port
+			}
+			containers := map[string]int32{}
+			for _, p := range res.StatefulSet.Spec.Template.Spec.Containers[0].Ports {
+				containers[p.Name] = p.ContainerPort
+			}
+			for name, want := range map[string]int32{
+				"client": v1alpha1.DefaultClientPort, "quorum": v1alpha1.DefaultQuorumPort,
+				"election": v1alpha1.DefaultElectionPort,
+			} {
+				if services[name] != want || containers[name] != want {
+					t.Errorf("fixed port %s not advertised: service=%v, pod=%v", name, services, containers)
+				}
+			}
+			for name, enabled := range map[string]bool{"admin": tc.admin, "metrics": tc.metrics} {
+				_, serviceHas := services[name]
+				_, podHas := containers[name]
+				if serviceHas != enabled || podHas != enabled {
+					t.Errorf("%s enabled=%t but headless and template advertised it: %t, %t", name, enabled, serviceHas, podHas)
+				}
+			}
+		})
+	}
+}
+
+func TestUserDisruptionBudgetOnlyRaisesSafetyFloor(t *testing.T) {
+	zc := testCluster()
+	zc.Spec.Replicas = 5
+	for _, tc := range []struct{ user, observed, want int32 }{
+		{2, 0, 3}, {2, 4, 4}, {5, 4, 5},
+	} {
+		zc.Spec.DisruptionBudget.MinAvailable = int32Ptr(tc.user)
+		if got := podDisruptionBudget(zc, tc.observed).Spec.MinAvailable.IntVal; got != tc.want {
+			t.Errorf("user=%d observed=%d: got %d, want %d", tc.user, tc.observed, got, tc.want)
+		}
+	}
+}
+
 func TestBuildEphemeralStorage(t *testing.T) {
 	zc := testCluster()
 	zc.Spec.Storage.Data.Ephemeral = true

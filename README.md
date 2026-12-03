@@ -31,7 +31,7 @@ CR 带 `status` 和 `scale` 子资源，`kubectl scale zk` 可以改 `spec.repli
 
 所有子资源用 server-side apply 管理，字段管理器固定为 `zookeeper-operator`。写入前会校验 ownerReference，同名但无主的对象不会被接管。
 
-PDB 默认 `minAvailable = quorum(replicas)`。用户配置只能收紧；成员变更或滚动过渡期，Operator 会按已观测的投票余量把下限调高。无法验证 quorum 时，下限会高到连运行中的 NotReady Pod 也驱逐不了。
+PDB 默认 `minAvailable = quorum(replicas)`。`spec.disruptionBudget.minAvailable` 只能收紧，低于 Operator 的安全下限时自动抬高；直接修改副本数与 `kubectl scale` 都使用这条规则。成员变更或滚动过渡期，Operator 会按已观测的投票余量收紧预算。无法验证 quorum 时，下限会高到连运行中的 NotReady Pod 也驱逐不了。
 
 ### 成员变更
 
@@ -110,7 +110,7 @@ Pod 默认非 root（uid/gid 1000）、只读根文件系统、丢弃全部 capa
 
 四个 Service 的用途：
 
-- `headless`：给成员互相发现用，发布未 Ready 地址，包含 client/quorum/election/admin/metrics 端口。
+- `headless`：给成员互相发现用，发布未 Ready 地址；包含 client/quorum/election，以及启用时的 admin/metrics 端口。
 - `client`：客户端入口，默认 ClusterIP，可改 NodePort 或 LoadBalancer，支持注解。
 - `admin`：AdminServer 入口，固定 ClusterIP，支持注解。
 - `metrics`：Prometheus 抓取入口，固定 ClusterIP。
@@ -162,7 +162,6 @@ webhook 拒绝的情况：
 - JVM 参数含空白，或覆盖 skipACL/superDigest。
 - `observability.metrics.serviceMonitor` 或 `prometheusRule` 为 true。
 - `paused` 和 `stopped` 同时为 true。
-- `disruptionBudget.minAvailable` 低于 `spec.replicas` 的 quorum。
 - `stopped: true` 但数据卷或事务日志卷是 ephemeral。
 - AdminServer Service 不是 ClusterIP。
 - 修改存储大小、StorageClass、访问模式、卷模式、存储类型，或增删事务日志卷。
@@ -173,7 +172,7 @@ metadata-only 更新（finalizer、审批注解）不会重新校验旧 spec，�
 
 | 字段/注解 | 作用 |
 |---|---|
-| `operation.paused` | 暂停子资源调谐，状态继续更新 |
+| `operation.paused` | 暂停子资源调谐和健康观测；只更新 `Progressing=True/ReconciliationPaused`，其他状态保留上次观测值 |
 | `operation.stopped` | 记录成员和配置版本后缩到 0，保留 PVC |
 | `upgrade.strategy: Manual` | 冻结升级计划，等审批 |
 | `zookeeper.operator.io/approve-upgrade` | 批准指定 planHash |
@@ -221,7 +220,7 @@ flowchart LR
 - Manual 审批绑定 CR UID、generation、revision 和 config hash。改任何 spec 都会让旧 hash 失效。
 - 如果目标 revision 还没有在已提交且正在服务的投票 Pod 上运行，Operator 不会用它强制重建旧 Pod。
 - 运行中的 revision 引用不可变静态 ConfigMap。如果需要继续运行或重建 Pod，而它丢失且无法用当前配置重建，Operator 会拒绝重建，先恢复 ConfigMap。
-- webhook 不校验镜像 tag 或 digest 是否在支持矩阵内；拉取失败会在 Pod 层暴露。
+- 镜像用 `image.repository` 和 `image.tag` 指定，不支持 `@digest`。Webhook 不校验 tag 是否受支持，拉取失败会在 Pod 层暴露。
 - `allow-downtime-restart` 只绕过 Operator 自己的 Pod 驱逐保护，不修改 PDB，也不放宽节点 drain 的保护。
 - 没有单独的暂停滚动开关。要停只能把 spec 改回旧值，或者用 `operation.paused` 冻结调谐。
 
@@ -229,7 +228,7 @@ flowchart LR
 
 - `config.extra` 不能覆盖这些键：`dataDir`、`dataLogDir`、`clientPort`、`dynamicConfigFile`、`standaloneEnabled`、`reconfigEnabled`、`admin.enableServer`、`admin.serverPort`、`metricsProvider.*`、`4lw.commands.whitelist`、`tickTime`、`initLimit`、`syncLimit`、`maxClientCnxns`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`autopurge.*`、`quorumListenOnAllIPs`、`serverCnxnFactory`、`secureClientPort`、`portUnification`、`skipACL`、`digestAuthenticationProvider.superDigest`，以及 `server.*`、`group.*`、`weight.*`。
 - `autopurge.purgeInterval` 必须是整小时，`0` 表示关闭；`6h30m` 会被拒绝。
-- 启用的 AdminServer 和 metrics 端口不能是 2181/2888/3888，也不能相同。AdminServer 关闭时，4lw 白名单必须包含 `ruok` 和 `srvr`。
+- 启用的 AdminServer 和 metrics 端口不能是 2181/2888/3888；两者同时启用时端口不能相同。禁用的端口不加入 headless Service 或 Pod 的端口声明。AdminServer 关闭时，4lw 白名单必须包含 `ruok` 和 `srvr`。
 - 4lw 只接受小写命令名，最多 32 个，每个最多 32 字符。
 - 数值字段有最小值：`tickTime`、`initLimit`、`syncLimit`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`snapRetainCount` 都 ≥1；`maxClientCnxns` 可以为 0；端口范围 1–65535。
 - `config.extra` 的 key 不能含空白、`=`、`:`、`#`、`!`、反斜杠；value 不能含换行或反斜杠。
@@ -264,7 +263,7 @@ flowchart LR
 
 - 没有 ServiceMonitor、PrometheusRule、Grafana dashboard 或告警规则。打开那两个字段会被 webhook 拒绝。
 - 没有自定义的 `zookeeper_operator_*` 指标；只有 controller-runtime 默认指标和 ZooKeeper 自己的 metrics provider。
-- metrics Service 总会创建。`config.metrics.enabled: false` 时配置的 metrics 端口没有监听，但 Service 还在。
+- admin/metrics Service 总会创建，保留稳定的 Service 名称；禁用对应功能后，新 Pod 不再声明或监听对应目标端口。
 - 成员运行时信息依赖 AdminServer 或 4lw。网络分区或 AdminServer/4lw 探测失败时可能显示 Unknown，不能把它当成客户端可用性的唯一证据。
 - `Degraded` 只在曾经 Available 或已经处于 QuorumLost 时置 True。新集群从未形成 quorum 时，主要看 `Available=False`。
 
@@ -314,13 +313,16 @@ make docker-build IMG=zookeeper-operator:dev
 kind load docker-image zookeeper-operator:dev
 # k3s/containerd：
 # docker save zookeeper-operator:dev -o /tmp/op.tar
-# ctr -n k8s.io images import /tmp/op.tar
+# 在每个可能运行 Operator 的节点导入；若有多个 containerd，先核对 kubelet 的 CRI socket：
+# ctr --address <CRI-containerd-socket> -n k8s.io images import /tmp/op.tar
 
-# 4. 部署。make deploy 会生成证书 Secret、apply config/default、
-#    再把 CA 注入 ValidatingWebhookConfiguration
+# 4. 部署并等待 Operator/webhook 就绪；已有证书不会因部署而轮换
 make deploy
 
-# 5. 创建 3 节点集群
+# 5. 检查存储并创建 3 节点集群。示例指定 local-path；
+#    kind 常见默认类名为 standard，缺少 local-path 时先修改示例的 storageClassName。
+kubectl get storageclass
+kubectl apply --dry-run=server -f config/samples/zk_v1alpha1_zookeepercluster.yaml
 kubectl apply -f config/samples/zk_v1alpha1_zookeepercluster.yaml
 
 # 6. 看状态
@@ -407,15 +409,11 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 
 ## 准入 webhook
 
-`make deploy` 会调用 `hack/webhook-certs.sh` 生成自签 CA 和服务端证书，存到 `zookeeper-operator-system/zookeeper-operator-webhook-cert`，并把 CA bundle 注入 `zookeeper-operator-validating-webhook-configuration`。不依赖 cert-manager。
+首次 `make deploy` 创建自签 CA 和服务端证书，并把 CA bundle 注入 `zookeeper-operator-validating-webhook-configuration`。运行中的 Operator 只挂载 `zookeeper-operator-system/zookeeper-operator-webhook-cert`；签发私钥另存于 `zookeeper-operator-webhook-cert-ca`，不要把它挂进 Pod。重新部署复用已有 Secret，不轮换 CA，也不会替换不同的非空 `caBundle`。不依赖 cert-manager。
 
-轮换证书：
+服务端证书有效期为一年，首次安装后可用 `make webhook-certs` 在**原 CA** 下续期。新旧叶证书共用信任根，controller-runtime 自动加载新证书；用合法示例的 `--dry-run=server` 确认可用，并监控到期时间。
 
-```bash
-make webhook-certs
-```
-
-controller-runtime 的 webhook server 会监听证书文件变化，不用重启 Pod。
+旧版安装没有保存 CA 私钥：现有证书仍会被复用，`make webhook-certs` 会明确拒绝续签，不会静默替换 CA。CA 到期、丢失私钥或需要换 CA 时，应按顺序迁移：先在 `caBundle` 中并行信任新旧 CA，再替换服务端证书并确认所有 webhook 实例都加载新证书、合法请求通过，最后移除旧 CA。迁移期间不要运行 `make webhook-ca`／`make deploy` 来替换信任包。若密钥或证书误删，优先恢复原 Secret。
 
 排查：
 

@@ -57,7 +57,7 @@ type ImageSpec struct {
 	// +kubebuilder:default="zookeeper"
 	Repository string `json:"repository,omitempty"`
 
-	// Tag is the container image tag. Prefer an immutable tag or digest.
+	// Tag is the container image tag. Prefer an immutable tag; digests are not supported.
 	// +kubebuilder:default="3.9.7"
 	Tag string `json:"tag,omitempty"`
 
@@ -315,7 +315,7 @@ type ObservabilitySpec struct {
 // DisruptionBudgetSpec controls the PodDisruptionBudget. When MinAvailable is unset,
 // the operator uses quorum(replicas) = floor(replicas/2)+1.
 type DisruptionBudgetSpec struct {
-	// MinAvailable is the minimum number of ready pods during voluntary disruptions.
+	// MinAvailable can raise, but never lower, the operator's quorum-safe disruption floor.
 	// +kubebuilder:validation:Minimum=1
 	MinAvailable *int32 `json:"minAvailable,omitempty"`
 }
@@ -332,7 +332,7 @@ type UpgradeSpec struct {
 // OperationSpec controls reconciliation and runtime state. The admission webhook
 // rejects enabling paused and stopped together.
 type OperationSpec struct {
-	// Paused stops reconciliation of child resources. Status is still updated.
+	// Paused stops reconciliation and health observation. Only the pause condition is updated.
 	// +kubebuilder:default=false
 	Paused bool `json:"paused,omitempty"`
 

@@ -131,10 +131,6 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 		errs = append(errs, field.Invalid(field.NewPath("spec", "operation"), spec.Operation,
 			"paused and stopped cannot both be enabled"))
 	}
-	if spec.DisruptionBudget.MinAvailable != nil && *spec.DisruptionBudget.MinAvailable < quorum(spec.Replicas) {
-		errs = append(errs, field.Invalid(field.NewPath("spec", "disruptionBudget", "minAvailable"),
-			*spec.DisruptionBudget.MinAvailable, "disruptionBudget.minAvailable must protect a ZooKeeper quorum"))
-	}
 	if spec.Operation.Stopped && (spec.Storage.Data.Ephemeral ||
 		(spec.Storage.TransactionLog != nil && spec.Storage.TransactionLog.Ephemeral)) {
 		errs = append(errs, field.Invalid(field.NewPath("spec", "operation", "stopped"),
@@ -203,8 +199,4 @@ func renderError(path *field.Path, cfg *zkv1.ConfigSpec, err error) *field.Error
 	default:
 		return field.Invalid(path, cfg, message)
 	}
-}
-
-func quorum(replicas int32) int32 {
-	return replicas/2 + 1
 }

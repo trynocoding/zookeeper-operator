@@ -210,8 +210,8 @@ spec:
                 description: DisruptionBudget controls voluntary disruptions.
                 properties:
                   minAvailable:
-                    description: MinAvailable is the minimum number of ready pods
-                      during voluntary disruptions.
+                    description: MinAvailable can raise, but never lower, the operator's
+                      quorum-safe disruption floor.
                     format: int32
                     minimum: 1
                     type: integer
@@ -235,7 +235,7 @@ spec:
                   tag:
                     default: 3.9.7
                     description: Tag is the container image tag. Prefer an immutable
-                      tag or digest.
+                      tag; digests are not supported.
                     type: string
                 type: object
               jvm:
@@ -309,8 +309,8 @@ spec:
                 properties:
                   paused:
                     default: false
-                    description: Paused stops reconciliation of child resources. Status
-                      is still updated.
+                    description: Paused stops reconciliation and health observation.
+                      Only the pause condition is updated.
                     type: boolean
                   stopped:
                     default: false

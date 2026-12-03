@@ -43,16 +43,18 @@ docker-build:
 
 .PHONY: webhook-certs
 webhook-certs:
-	./hack/webhook-certs.sh
+	./hack/webhook-certs.sh --renew
 
 .PHONY: webhook-ca
 webhook-ca:
 	./hack/webhook-certs.sh --ca-only
 
 .PHONY: deploy
-deploy: webhook-certs
+deploy:
+	./hack/webhook-certs.sh --ensure
 	kubectl apply -k config/default
 	./hack/webhook-certs.sh --ca-only
+	kubectl -n zookeeper-operator-system rollout status deployment/zookeeper-operator --timeout=180s
 
 .PHONY: undeploy
 undeploy:

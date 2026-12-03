@@ -105,6 +105,17 @@ func StaticConfigMap(c *v1alpha1.ZookeeperCluster, hash, zooCfg, logback string)
 }
 
 func headlessService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
+	ports := []corev1.ServicePort{
+		{Name: "client", Port: v1alpha1.DefaultClientPort, TargetPort: intstr.FromString("client")},
+		{Name: "quorum", Port: v1alpha1.DefaultQuorumPort, TargetPort: intstr.FromString("quorum")},
+		{Name: "election", Port: v1alpha1.DefaultElectionPort, TargetPort: intstr.FromString("election")},
+	}
+	if c.Spec.Config.AdminServer.IsEnabled() {
+		ports = append(ports, corev1.ServicePort{Name: "admin", Port: c.Spec.Config.AdminServer.Port, TargetPort: intstr.FromString("admin")})
+	}
+	if c.Spec.Config.Metrics.IsEnabled() {
+		ports = append(ports, corev1.ServicePort{Name: "metrics", Port: c.Spec.Config.Metrics.Port, TargetPort: intstr.FromString("metrics")})
+	}
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      HeadlessServiceName(c),
@@ -115,13 +126,7 @@ func headlessService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 			ClusterIP:                corev1.ClusterIPNone,
 			PublishNotReadyAddresses: true,
 			Selector:                 SelectorLabels(c),
-			Ports: []corev1.ServicePort{
-				{Name: "client", Port: v1alpha1.DefaultClientPort, TargetPort: intstr.FromString("client")},
-				{Name: "quorum", Port: v1alpha1.DefaultQuorumPort, TargetPort: intstr.FromString("quorum")},
-				{Name: "election", Port: v1alpha1.DefaultElectionPort, TargetPort: intstr.FromString("election")},
-				{Name: "admin", Port: c.Spec.Config.AdminServer.Port, TargetPort: intstr.FromString("admin")},
-				{Name: "metrics", Port: c.Spec.Config.Metrics.Port, TargetPort: intstr.FromString("metrics")},
-			},
+			Ports:                    ports,
 		},
 	}
 }
@@ -190,6 +195,7 @@ func podDisruptionBudget(c *v1alpha1.ZookeeperCluster, floor int32) *policyv1.Po
 	if minAvailable == 0 {
 		minAvailable = v1alpha1.Quorum(c.Spec.Replicas)
 	}
+	// minAvailable is an extra floor, not an override of the observed safety floor.
 	if c.Spec.DisruptionBudget.MinAvailable != nil {
 		minAvailable = max(minAvailable, *c.Spec.DisruptionBudget.MinAvailable)
 	}
