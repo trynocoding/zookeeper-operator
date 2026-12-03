@@ -81,11 +81,20 @@ func (r *ClusterReconciler) finalize(ctx context.Context, zk *v1alpha1.Zookeeper
 		return ctrl.Result{}, err
 	}
 
-	controllerutil.RemoveFinalizer(zk, build.Finalizer)
-	if err := r.Update(ctx, zk); err != nil {
+	if err := r.removeFinalizer(ctx, zk); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
+}
+
+// removeFinalizer patches only the metadata for the same reason as ensureFinalizer.
+func (r *ClusterReconciler) removeFinalizer(ctx context.Context, zk *v1alpha1.ZookeeperCluster) error {
+	if !controllerutil.ContainsFinalizer(zk, build.Finalizer) {
+		return nil
+	}
+	old := zk.DeepCopy()
+	controllerutil.RemoveFinalizer(zk, build.Finalizer)
+	return r.Patch(ctx, zk, client.MergeFrom(old))
 }
 
 func shouldDeletePVC(zk *v1alpha1.ZookeeperCluster, pvcName string) bool {

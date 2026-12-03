@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
@@ -21,6 +22,31 @@ func TestTemplateUsesDigestRejectsDuplicateOverride(t *testing.T) {
 	}}}}
 	if templateUsesDigest(template, "super:original") {
 		t.Fatal("a duplicate superDigest override must invalidate the template check")
+	}
+}
+
+func TestWaitOperationPreservesActiveOperation(t *testing.T) {
+	started := metav1.Now()
+	op := v1alpha1.OperationStatus{
+		Type:      v1alpha1.OperationTypeUpgrade,
+		Phase:     v1alpha1.OperationPhaseRolling,
+		Message:   "restarting pod zk-0",
+		Progress:  "1/3",
+		PlanHash:  "abc123",
+		StartedAt: &started,
+	}
+	got := waitOperation(op, "waiting for all committed voters to synchronize")
+	if got.Type != op.Type || got.Phase != op.Phase || got.PlanHash != op.PlanHash ||
+		got.StartedAt != op.StartedAt || got.Progress != op.Progress {
+		t.Fatalf("wait cleared active operation: %+v", got)
+	}
+	if got.Message != "waiting for all committed voters to synchronize" {
+		t.Fatalf("message = %q", got.Message)
+	}
+
+	idle := waitOperation(v1alpha1.OperationStatus{}, "waiting")
+	if idle.Type != v1alpha1.OperationTypeNone || idle.Phase != v1alpha1.OperationPhasePlanning {
+		t.Fatalf("idle operation = %+v", idle)
 	}
 }
 

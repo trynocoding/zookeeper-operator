@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
@@ -27,7 +29,15 @@ func TestAPIServer(t *testing.T) {
 		t.Skip("set KUBEBUILDER_ASSETS to run against a local envtest API server")
 	}
 	useExistingCluster := false
-	env := &envtest.Environment{BinaryAssetsDirectory: assets, UseExistingCluster: &useExistingCluster}
+	crdPath, err := filepath.Abs("../../config/crd/bases")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := &envtest.Environment{
+		BinaryAssetsDirectory: assets,
+		UseExistingCluster:    &useExistingCluster,
+		CRDDirectoryPaths:     []string{crdPath},
+	}
 	cfg, err := env.Start()
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +62,12 @@ func TestAPIServer(t *testing.T) {
 	r := &ClusterReconciler{Client: kube, Scheme: scheme, ClusterDomain: "cluster.local"}
 	t.Run("apply pinned config through resize and recovery", func(t *testing.T) { testApplyPinnedConfig(t, r) })
 	t.Run("block drain below verified quorum", func(t *testing.T) { testNotReadyEviction(t, r) })
+	t.Run("preserve explicit false and zero values through finalizer patches", func(t *testing.T) {
+		testFinalizerPreservesZeroValues(t, r)
+	})
+	t.Run("reject zero termination grace period", func(t *testing.T) {
+		testTerminationGracePeriodMustBePositive(t, r)
+	})
 }
 
 func buildForAPIServer(t *testing.T, zk *v1alpha1.ZookeeperCluster, replicas, floor int32) *build.Resources {
@@ -133,6 +149,111 @@ func testApplyPinnedConfig(t *testing.T, r *ClusterReconciler) {
 	// The other client must still be able to change its annotation without a conflict.
 	if err := setNote("updated"); err != nil {
 		t.Fatalf("annotation field ownership was taken by the operator: %v", err)
+	}
+}
+
+func testFinalizerPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// Create the object as unstructured data, like kubectl does from YAML. A
+	// typed Go client would drop false/zero values because of omitempty before
+	// the API server sees them.
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "zookeeper.operator.io/v1alpha1",
+		"kind":       "ZookeeperCluster",
+		"metadata": map[string]interface{}{
+			"name":      "zero-values",
+			"namespace": "default",
+		},
+		"spec": map[string]interface{}{
+			"replicas": int64(1),
+			"config": map[string]interface{}{
+				"adminServer":    map[string]interface{}{"enabled": false},
+				"metrics":        map[string]interface{}{"enabled": false},
+				"maxClientCnxns": int64(0),
+			},
+			"discovery": map[string]interface{}{"enabled": false},
+			"storage": map[string]interface{}{"data": map[string]interface{}{
+				"size":      "1Gi",
+				"ephemeral": true,
+			}},
+		},
+	}}
+	if err := r.Create(ctx, obj); err != nil {
+		t.Fatal(err)
+	}
+
+	key := client.ObjectKeyFromObject(obj)
+	var fetched v1alpha1.ZookeeperCluster
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = r.Delete(cleanupCtx, &fetched)
+	})
+
+	assertZeroValues := func(stage string) {
+		t.Helper()
+		if err := r.Get(ctx, key, &fetched); err != nil {
+			t.Fatal(err)
+		}
+		if fetched.Spec.Config.AdminServer.Enabled {
+			t.Fatalf("%s: adminServer.enabled was reset to true", stage)
+		}
+		if fetched.Spec.Config.Metrics.Enabled {
+			t.Fatalf("%s: metrics.enabled was reset to true", stage)
+		}
+		if fetched.Spec.Discovery.Enabled {
+			t.Fatalf("%s: discovery.enabled was reset to true", stage)
+		}
+		if fetched.Spec.Config.MaxClientCnxns != 0 {
+			t.Fatalf("%s: maxClientCnxns = %d, want 0", stage, fetched.Spec.Config.MaxClientCnxns)
+		}
+	}
+	assertZeroValues("create")
+
+	added, err := r.ensureFinalizer(ctx, &fetched)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !added {
+		t.Fatal("expected the finalizer to be added")
+	}
+	assertZeroValues("after adding finalizer")
+
+	if err := r.removeFinalizer(ctx, &fetched); err != nil {
+		t.Fatal(err)
+	}
+	assertZeroValues("after removing finalizer")
+}
+
+func testTerminationGracePeriodMustBePositive(t *testing.T, r *ClusterReconciler) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "zookeeper.operator.io/v1alpha1",
+		"kind":       "ZookeeperCluster",
+		"metadata": map[string]interface{}{
+			"name":      "zero-grace",
+			"namespace": "default",
+		},
+		"spec": map[string]interface{}{
+			"replicas":   int64(1),
+			"scheduling": map[string]interface{}{"terminationGracePeriodSeconds": int64(0)},
+			"storage": map[string]interface{}{"data": map[string]interface{}{
+				"size":      "1Gi",
+				"ephemeral": true,
+			}},
+		},
+	}}
+	err := r.Create(ctx, obj)
+	if err == nil {
+		_ = r.Delete(ctx, obj)
+		t.Fatal("expected the CRD to reject terminationGracePeriodSeconds: 0")
+	}
+	if !apierrors.IsInvalid(err) {
+		t.Fatalf("create error = %v, want Invalid", err)
 	}
 }
 

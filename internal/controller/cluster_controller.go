@@ -88,11 +88,9 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.finalize(ctx, &zk)
 	}
 
-	if !controllerutil.ContainsFinalizer(&zk, build.Finalizer) {
-		controllerutil.AddFinalizer(&zk, build.Finalizer)
-		if err := r.Update(ctx, &zk); err != nil {
-			return ctrl.Result{}, err
-		}
+	if added, err := r.ensureFinalizer(ctx, &zk); err != nil {
+		return ctrl.Result{}, err
+	} else if added {
 		return ctrl.Result{Requeue: true}, nil
 	}
 
@@ -102,6 +100,21 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 
 	return r.reconcile(ctx, &zk)
+}
+
+// ensureFinalizer patches only the metadata. A full Update round-trips the typed
+// spec through JSON, where omitempty drops explicit false/zero values and the
+// API server applies the CRD defaults again.
+func (r *ClusterReconciler) ensureFinalizer(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (bool, error) {
+	if controllerutil.ContainsFinalizer(zk, build.Finalizer) {
+		return false, nil
+	}
+	old := zk.DeepCopy()
+	controllerutil.AddFinalizer(zk, build.Finalizer)
+	if err := r.Patch(ctx, zk, client.MergeFrom(old)); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type actionKind string
@@ -315,10 +328,14 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 
 	switch plan.kind {
 	case actionWait:
-		op = startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhasePlanning, plan.message)
+		op = waitOperation(op, plan.message)
 		result.RequeueAfter = requeueNormal
-	case actionResize, actionShrink:
-		op = startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhaseScaling,
+	case actionResize:
+		op = startOperation(op, v1alpha1.OperationTypeScaleUp, v1alpha1.OperationPhaseScaling,
+			fmt.Sprintf("waiting for StatefulSet to reach %d replicas", plan.stsReplicas))
+		result.RequeueAfter = requeueFast
+	case actionShrink:
+		op = startOperation(op, v1alpha1.OperationTypeScaleDown, v1alpha1.OperationPhaseScaling,
 			fmt.Sprintf("waiting for StatefulSet to reach %d replicas", plan.stsReplicas))
 		result.RequeueAfter = requeueFast
 	case actionBootstrap:
@@ -901,6 +918,17 @@ func startOperation(op v1alpha1.OperationStatus, typ v1alpha1.OperationType, pha
 	op.Phase = phase
 	op.Message = message
 	return op
+}
+
+// waitOperation keeps an active operation visible while the planner waits for
+// members to synchronize. Starting a fresh None/Planning operation here would
+// clear the type, plan hash and start time of an in-flight upgrade or scale.
+func waitOperation(op v1alpha1.OperationStatus, message string) v1alpha1.OperationStatus {
+	if operationActive(op) {
+		op.Message = message
+		return op
+	}
+	return startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhasePlanning, message)
 }
 
 func completedOperation(op v1alpha1.OperationStatus, message string) v1alpha1.OperationStatus {

@@ -28,6 +28,8 @@ func BuildStatefulSet(c *v1alpha1.ZookeeperCluster, replicas int32, configHash, 
 
 	grace := c.Spec.Scheduling.TerminationGracePeriodSeconds
 	if grace == 0 {
+		// Only objects created before the CRD required a positive grace period
+		// can reach this branch. New objects default to 60 in the schema.
 		grace = defaultTerminationGracePeriod
 	}
 
