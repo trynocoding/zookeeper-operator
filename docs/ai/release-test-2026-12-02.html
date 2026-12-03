@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZooKeeper Operator 发布测试报告</title>
+<style>
+  :root {
+    --bg: #f7f8fa;
+    --surface: #ffffff;
+    --ink: #1f2933;
+    --muted: #5f6b7a;
+    --line: #e3e8ee;
+    --brand: #0b5fff;
+    --ok: #0f7b3f;
+    --ok-bg: #e9f7ef;
+    --warn: #8a5a00;
+    --warn-bg: #fff6e0;
+    --bad: #a12622;
+    --bad-bg: #fdecea;
+    --code-bg: #f1f4f8;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+      "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+    line-height: 1.65;
+    font-size: 15px;
+  }
+  main { max-width: 1080px; margin: 0 auto; padding: 40px 24px 72px; }
+  header.hero {
+    background: linear-gradient(135deg, #0b1f3a 0%, #123a6b 100%);
+    color: #fff;
+    border-radius: 14px;
+    padding: 36px 40px;
+    margin-bottom: 28px;
+  }
+  header.hero h1 { margin: 0 0 8px; font-size: 28px; letter-spacing: .5px; }
+  header.hero p { margin: 0; color: #c9d8ee; }
+  .badges { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 10px; }
+  .badge {
+    display: inline-block; padding: 5px 12px; border-radius: 999px;
+    font-size: 13px; font-weight: 600; letter-spacing: .3px;
+  }
+  .badge.ok { background: rgba(35, 196, 124, .18); color: #9ff0c5; border: 1px solid rgba(35,196,124,.4); }
+  .badge.warn { background: rgba(255, 196, 80, .16); color: #ffd98a; border: 1px solid rgba(255,196,80,.4); }
+  section {
+    background: var(--surface); border: 1px solid var(--line);
+    border-radius: 12px; padding: 26px 30px; margin-bottom: 22px;
+  }
+  h2 { font-size: 20px; margin: 0 0 16px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+  h3 { font-size: 16px; margin: 22px 0 8px; }
+  p { margin: 8px 0; }
+  .muted { color: var(--muted); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
+  .card { border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; background: #fbfcfe; }
+  .card .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
+  .card .v { font-size: 16px; font-weight: 650; margin-top: 4px; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14px; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { background: #f3f6fa; font-weight: 650; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  code { background: var(--code-bg); padding: 1px 6px; border-radius: 5px; font-size: 13px; }
+  .pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 650; white-space: nowrap; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.warn { background: var(--warn-bg); color: var(--warn); }
+  .pill.bad { background: var(--bad-bg); color: var(--bad); }
+  .callout { border-left: 4px solid var(--brand); background: #f2f7ff; padding: 14px 18px; border-radius: 0 8px 8px 0; margin: 14px 0; }
+  .callout.warn { border-color: #d99100; background: var(--warn-bg); }
+  .callout.bad { border-color: #c0392b; background: var(--bad-bg); }
+  ul, ol { margin: 8px 0; padding-left: 22px; }
+  li { margin: 5px 0; }
+  footer { color: var(--muted); font-size: 13px; text-align: center; margin-top: 28px; }
+  @media print {
+    body { background: #fff; }
+    main { max-width: none; padding: 0; }
+    section { break-inside: avoid; border-color: #ccc; }
+  }
+</style>
+</head>
+<body>
+<main>
+
+<header class="hero">
+  <h1>ZooKeeper Operator 发布测试报告</h1>
+  <p>记录提交 <code>0cb2e66</code> 的发布验收与故障注入测试；不覆盖此后的工作区改动。</p>
+  <div class="badges">
+    <span class="badge ok">核心功能通过</span>
+    <span class="badge ok">Webhook 准入验证通过</span>
+    <span class="badge warn">镜像分发与客户环境冒烟待完成</span>
+    <span class="badge">2026-12-02</span>
+    <span class="badge">Kubernetes v1.37.1 · ZooKeeper 3.9.7</span>
+  </div>
+</header>
+
+<section>
+  <h2>结论</h2>
+  <div class="callout">
+    <strong>通过（镜像分发与客户环境冒烟待完成）。</strong> 三节点部署、跨节点读写、3→5→3 在线扩缩容、
+    leader-last 滚动升级、停止/恢复、leader 故障自愈、Operator 重启、手动审批升级、准入拒绝、
+    删除后 PVC 保留等核心路径均通过；持续写入探针在正常路径与滚动/扩缩容期间零失败。
+    validating webhook 已替代全部 CRD CEL 规则，13 项非法变更在准入阶段被拒绝，合法创建、扩缩容、
+    配置滚动与删除均正常。
+  </div>
+  <p>发布测试中发现并修复了三个会导致交付失败或体验缺陷的问题：</p>
+  <ol>
+    <li><strong>CRD 无法安装</strong>：新增 CEL 校验在 Kubernetes 1.37.1 上超出 CEL 成本预算，<code>kubectl apply</code> 直接失败。已通过引入 validating webhook、移除全部 CEL 规则解决，CRD 兼容 1.28+。</li>
+    <li><strong>Degraded 无法清除</strong>：配置错误修复后，<code>status.operation</code> 永久停留在 <code>Failed</code>，<code>Degraded</code> 持续为真。已修复并补充单元测试。</li>
+    <li><strong>PVC 恢复流程缺失</strong>：删除 CR 后重建需要手工接管保留卷，缺少文档。已在 README 补充完整恢复手册，并实测恢复后旧数据可读。</li>
+  </ol>
+  <p>剩余交付动作：通过正式 registry 分发 Operator 镜像、在客户集群重跑最小冒烟；<code>config.extra</code> 保留键已恢复 API 级拒绝，不再需要 webhook/VAP 方案决策。</p>
+</section>
+
+<section>
+  <h2>1. 测试环境与版本</h2>
+  <div class="grid">
+    <div class="card"><div class="k">Kubernetes</div><div class="v">v1.37.1（3 节点）</div><div class="muted">1 个控制平面节点、2 个工作节点</div></div>
+    <div class="card"><div class="k">容器运行时</div><div class="v">containerd 2.4.1</div><div class="muted">测试镜像已本地导入</div></div>
+    <div class="card"><div class="k">ZooKeeper</div><div class="v">3.9.7</div><div class="muted">官方镜像，三节点均已有缓存</div></div>
+    <div class="card"><div class="k">存储</div><div class="v">local-path（5Gi）</div><div class="muted">reclaimPolicy: Retain</div></div>
+    <div class="card"><div class="k">Operator 镜像</div><div class="v">zookeeper-operator:v0.1.0-rc.5</div><div class="muted">GitSHA 0cb2e66 · 2026-12-02T06:07:39Z · webhook 版</div></div>
+    <div class="card"><div class="k">CRD</div><div class="v">zookeeperclusters.zookeeper.operator.io</div><div class="muted">v1alpha1，无 <code>x-kubernetes-validations</code>（无 CEL）</div></div>
+    <div class="card"><div class="k">部署范围</div><div class="v">独立的 Operator 命名空间</div><div class="muted">只监听测试命名空间（测试后已清理）</div></div>
+    <div class="card"><div class="k">准入 Webhook</div><div class="v">zookeeper-operator-validating-webhook-configuration</div><div class="muted">failurePolicy=Fail · 自签证书 Secret · 无 cert-manager 依赖</div></div>
+    <div class="card"><div class="k">镜像分发</div><div class="v">单个工作节点已导入</div><div class="muted">Operator 通过 nodeSelector 固定在该节点；ZooKeeper 镜像三节点已存在</div></div>
+  </div>
+  <h3>构建与质量门禁</h3>
+  <ul>
+    <li><code>make build</code>（gofmt + go vet + 编译）通过。</li>
+    <li><code>go test ./...</code> 与 <code>go test -race ./internal/controller</code> 通过。</li>
+    <li>镜像基于 <code>golang:1.25-alpine</code> 构建，运行于 <code>gcr.io/distroless/static:nonroot</code>（UID 65532）。</li>
+    <li>镜像迭代：rc.1（CRD 安装失败）→ rc.2（收紧 CEL 成本）→ rc.3（修复 Degraded）→ rc.5（最终验收版本，以 validating webhook 替代 CRD CEL）。</li>
+  </ul>
+</section>
+
+<section>
+  <h2>2. 测试结果矩阵</h2>
+  <table>
+    <thead>
+      <tr><th>场景</th><th>操作</th><th>结果</th><th>观测</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>基线部署</td>
+        <td>3 副本 CR</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>约 20 秒达到 3/3 Ready；Available=True、ConfigurationReady=True、Degraded=False；PDB minAvailable=2；discovery ConfigMap 6 个键；superuser Secret 已创建。</td>
+      </tr>
+      <tr>
+        <td>跨节点读写</td>
+        <td>zkCli 创建/读取 znode</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>zk-0/zk-1/zk-2 读回一致；三节点 4lw <code>srvr</code> 的 Zxid 相同，角色为 1 leader + 2 follower。</td>
+      </tr>
+      <tr>
+        <td>在线扩容</td>
+        <td>3 → 5</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>约 40 秒；新成员先启动、同步后逐个 reconfig 加入；leader 保持 zk-1；写入探针 89/89 成功。</td>
+      </tr>
+      <tr>
+        <td>在线缩容</td>
+        <td>5 → 3</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>10 秒内完成；成员先移除后缩 StatefulSet；data-zk-3/4 PVC 保留且 UID 不变；累计写入 145/145 成功。</td>
+      </tr>
+      <tr>
+        <td>滚动更新</td>
+        <td>config.syncLimit 5 → 4</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>重启顺序 zk-0（follower）→ zk-2（follower）→ zk-1（leader），leader 最后；约 56 秒完成；滚动期间写入 206/206 成功；Pod 内 <code>/data/conf/zoo.cfg</code> 已生效。</td>
+      </tr>
+      <tr>
+        <td>停止</td>
+        <td>operation.stopped=true</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>6 秒缩至 0 副本；5 个 PVC 全部保留；Available 原因为 Stopped；停止期间探针失败 32 次（客户端不可用，符合预期）。</td>
+      </tr>
+      <tr>
+        <td>恢复</td>
+        <td>operation.stopped=false</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>18 秒内按原成员恢复并重新选主（zk-2）；停止前写入的 <code>/release-test</code> 数据可读。</td>
+      </tr>
+      <tr>
+        <td>Leader 故障注入</td>
+        <td>删除 leader Pod</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>10 秒内重新选主（zk-1），Available 保持 True；30 秒恢复 3/3；数据完整；探针仅 1 次瞬时失败。</td>
+      </tr>
+      <tr>
+        <td>Operator 重启</td>
+        <td>rollout restart</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>新实例重新获取 leader lease；observedGeneration 与 generation 一致；CR 状态稳定；写入持续成功。</td>
+      </tr>
+      <tr>
+        <td>手动审批升级</td>
+        <td>strategy=Manual + config 变更</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>进入 WaitingForApproval 且 planHash 展示；审批前 Pod UID 未变；添加 approve-upgrade 注解后按 follower→leader 顺序滚动，约 60 秒完成。</td>
+      </tr>
+      <tr>
+        <td>准入 webhook（13 项）</td>
+        <td>端口冲突 / 4lw 大写 / 保留键 / JVM 覆盖 / 未实现监控 / 运维开关 / PDB 下限 / 停止持久化 / AdminServer Service / 存储不可变</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>13 项非法创建与更新全部在准入阶段被拒绝，错误字段路径与原因明确；合法 replicas 与 metadata 更新放行；已有 StatefulSet 与 PDB 不受影响。</td>
+      </tr>
+      <tr>
+        <td>Webhook 服务与证书</td>
+        <td>自签 CA、Secret、caBundle、9443 Endpoints</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>operator 启动后注册 <code>/validate-zookeeper-operator-io-v1alpha1-zookeepercluster</code>；Service Endpoints 指向 Pod 9443；caBundle 已注入；certwatcher 支持证书轮换自动重载。</td>
+      </tr>
+      <tr>
+        <td>保留键 API 拒绝</td>
+        <td>config.extra.dataDir</td>
+        <td><span class="pill ok">已解决</span></td>
+        <td>由 webhook 在准入阶段拒绝：<code>spec.config.extra: Invalid value: {"dataDir":"/tmp"}: config.extra key "dataDir" is reserved by the operator</code>；工作负载不变。</td>
+      </tr>
+      <tr>
+        <td>删除 CR</td>
+        <td>kubectl delete zk</td>
+        <td><span class="pill ok">通过</span></td>
+        <td>finalizer 正常完成；Pod/STS/Service/ConfigMap/Secret/PDB 清理；5 个 PVC 按 Retain 保留。</td>
+      </tr>
+      <tr>
+        <td>PVC 重建接管</td>
+        <td>同名 CR 重建</td>
+        <td><span class="pill ok">通过（已文档化）</span></td>
+        <td>Operator 安全阻塞并报告 “existing PVC requires explicit recovery”。按 README 新补充的恢复手册设置 recoveryReplicas/version、更新 PVC 的 cluster-uid 后成功恢复，旧数据可读。</td>
+      </tr>
+    </tbody>
+  </table>
+  <h3>持续写入探针汇总</h3>
+  <p>探针每 3 秒通过客户端服务地址创建唯一 znode，共 473 次：成功 438 次、失败 35 次。失败集中在计划内停机窗口（32 次）与 leader 删除/恢复瞬间（3 次），无数据丢失。</p>
+</section>
+
+<section>
+  <h2>3. 发现的问题与处理</h2>
+
+  <h3>P1 · CRD 在 Kubernetes 1.37.1 无法安装 <span class="pill bad">已修复</span></h3>
+  <p><strong>现象：</strong><code>kubectl apply -f config/crd/...</code> 被 apiserver 拒绝：</p>
+  <ul>
+    <li><code>spec.config.x-kubernetes-validations[3]</code>（4lw 白名单正则）成本超预算 100 倍；</li>
+    <li><code>spec.jvm.x-kubernetes-validations[0]</code> 成本超预算 1.6 倍；</li>
+    <li>整个 OpenAPI schema 的 CEL 成本超过上限。</li>
+  </ul>
+  <p><strong>根因：</strong>数组字段没有 <code>maxItems</code>/<code>maxLength</code>，CEL 成本估算按无界值计算；<code>config.extra</code> 为 map，key 无法声明 maxLength，遍历 128 个键并执行 <code>lowerAscii()</code> 与 27 项列表匹配，成本不可控。</p>
+  <p><strong>中间修复（rc.2，仍使用 CEL）：</strong></p>
+  <ul>
+    <li><code>fourLetterWordWhitelist</code> 增加 <code>MaxItems=32</code>、元素 <code>MaxLength=32</code>；</li>
+    <li><code>jvm.extraOptions</code> 增加 <code>MaxItems=64</code>、元素 <code>MaxLength=1024</code>；</li>
+    <li>移除 <code>config.extra</code> 的保留键 CEL 规则，继续由 <code>RenderZooCfg</code> 在渲染阶段强制校验（保留键、<code>server.*</code>、<code>group.*</code>、<code>weight.*</code>、非法字符）。</li>
+  </ul>
+  <p><strong>中间版本验证：</strong>收紧成本后的 CRD 通过 <code>--dry-run=server</code> 并成功安装；仍保留的 CEL 规则可以拒绝非法端口、4lw 大小写、不可变卷及 JVM 覆盖。</p>
+  <p><strong>最终版本验证（rc.5）：</strong>CRD 不再包含 CEL 规则。结果矩阵中的 13 项非法变更由 validating webhook 拒绝，不是由 CEL 拒绝。</p>
+
+  <h3>P2 · 配置修复后 Degraded 永久保留 <span class="pill bad">已修复</span></h3>
+  <p><strong>现象：</strong>写入非法 <code>config.extra.dataDir</code> 后 Operator 正确拒绝；删除该配置后集群稳定，但 <code>status.operation.phase</code> 仍为 <code>Failed</code>，<code>Degraded=True</code> 持续报警。</p>
+  <p><strong>根因：</strong><code>settleOperation</code> 将 <code>Failed</code> 原样返回，即使协调已进入稳定路径。只有下一次主动操作才能覆盖该状态。</p>
+  <p><strong>修复：</strong>稳定路径结算时把 <code>Failed</code> 转为 <code>Completed</code>，消息保留为 <code>recovered from previous failure: &lt;原因&gt;</code>；补充单元测试覆盖该转换。</p>
+  <p><strong>验证：</strong>升级到 rc.3 后，既有 <code>Failed</code> 状态自动转为 <code>Completed</code>，<code>Degraded=False</code>，失败原因仍可在 operation 消息中追溯。</p>
+
+  <h3>P3 · config.extra 保留键恢复 API 级拒绝 <span class="pill ok">已解决</span></h3>
+  <p>引入 validating webhook 后，保留键、属性语法、4lw 格式与跨字段规则全部在准入阶段校验，<code>config.extra.dataDir</code> 被拒绝并给出字段路径与原因。CRD 不再包含任何 CEL 规则，可安装在 Kubernetes 1.28+；Go 渲染层保留同样的校验作为纵深防御。校验逻辑见 <code>internal/webhook/v1alpha1</code>，与原有 CEL 规则一一对应，并补充了更新时的不可变字段比较。</p>
+
+  <h3>P4 · PVC 保留后的恢复流程已文档化 <span class="pill ok">已解决</span></h3>
+  <p>README 新增“数据保留与恢复”手册，覆盖完整步骤：确认 PVC 与保留策略、从 <code>/data/conf/zoo.cfg.dynamic.&lt;version&gt;</code> 读取原成员集合与已提交版本、重建同名 CR、设置 <code>status.recoveryReplicas</code>/<code>recoveryVersion</code>、将 PVC 的 <code>zookeeper.operator.io/cluster-uid</code> 更新为新 CR UID、观察恢复进度。流程已实测（恢复后旧数据可读），并明确“无法确认原成员集合时保持停机、不要猜测”的安全边界。</p>
+
+  <h3>观察项（非缺陷）</h3>
+  <ul>
+    <li>首次创建时出现一次 SSA managed fields 迁移冲突（<code>object has been modified</code>），controller-runtime 自动重试后成功，集群状态正确。</li>
+    <li>Pod 启动/重启期间出现 ensemble 连接被拒绝、AdminServer 认证 EOF 等重试日志，属预期探测噪声（info 级）。</li>
+    <li>三节点启动初期 status 短暂显示 2/3 Ready，随后自动收敛到 3/3。</li>
+  </ul>
+</section>
+
+<section>
+  <h2>4. 未覆盖范围与遗留风险</h2>
+  <ul>
+    <li>本次验证了 3→5→3、正常滚动与 webhook 准入；安全契约中的 <code>1→2</code>、阻塞第 4 个 Pod 的扩容、审批期间 Eviction + AdminServer 端口在线修改、同名 STS 归属冲突等复杂场景未在本轮重跑（此前审计记录覆盖过部分）。</li>
+    <li>Operator 镜像仅导入一个工作节点并通过 nodeSelector 固定调度。交付客户时应使用镜像仓库或向所有可调度节点导入，避免节点故障导致无法重新调度。</li>
+    <li>webhook 使用 <code>failurePolicy: Fail</code>，证书、Service 或 Operator 不可用时 CR 写入会被拒绝。自签证书有效期 10 年，建议备份 Secret 并纳入证书轮换流程；轮换后 certwatcher 自动重载，caBundle 由脚本更新。</li>
+    <li>修复已提交：<code>9205db0</code>（CEL 成本与 Degraded）、<code>862d58b</code>（validating webhook）、<code>0cb2e66</code>（文档）。最终镜像基于干净提交 <code>0cb2e66</code>，不再带 dirty 标记。</li>
+    <li>测试命名空间已清理；Operator 部署、CRD、webhook 与证书 Secret 保留在测试集群。旧审计环境未受影响，仍为 3/3 Ready。</li>
+  </ul>
+</section>
+
+<section>
+  <h2>5. 交付建议</h2>
+  <ol>
+    <li><strong>打版本标签：</strong>修复与 webhook 已提交；为最终镜像对应的提交 <code>0cb2e66</code> 打正式版本标签（例如 <code>v0.1.0-rc.5</code>），不要在 tag 之后继续修改再复用同名镜像。</li>
+    <li><strong>镜像分发：</strong>将 Operator 镜像推送到客户可访问的 registry；确认 ZooKeeper 3.9.7 镜像在全部节点可拉取；移除测试环境中的 nodeSelector 限制。</li>
+    <li><strong>证书运维：</strong>备份 Operator 命名空间中的 webhook 证书 Secret；将 <code>make webhook-certs</code> 纳入证书轮换；为 webhook Service Endpoints 与 caBundle 增加监控，避免 <code>failurePolicy: Fail</code> 下的写入中断。</li>
+    <li><strong>客户环境冒烟：</strong>在客户集群按 <code>证书 Secret → CRD → Operator → webhook → 3 副本 CR → 读写 → 3→5→3 → 滚动</code> 的顺序重跑最小验收集，并观察 10 分钟稳态。</li>
+    <li><strong>后续验证：</strong>在具备条件时补跑安全契约中的复杂故障注入（1→2、阻塞第 4 个 Pod、审批期间 Eviction + 端口在线修改、同名归属冲突）。</li>
+  </ol>
+  <div class="callout">
+    <strong>交付判断：</strong>核心功能、安全路径与准入校验均已验证通过，文档缺口已补齐。完成镜像仓库分发与客户环境冒烟后即可交付。
+  </div>
+</section>
+
+<section>
+  <h2>附录：测试结束时的集群状态</h2>
+  <table>
+    <thead><tr><th>项目</th><th>状态</th></tr></thead>
+    <tbody>
+      <tr><td>Operator Deployment</td><td>1/1 Running，镜像 v0.1.0-rc.5（GitSHA 0cb2e66），固定在已导入镜像的工作节点</td></tr>
+      <tr><td>CRD</td><td><code>zookeeperclusters.zookeeper.operator.io</code> 已更新；无 CEL 规则</td></tr>
+      <tr><td>准入 Webhook</td><td><code>zookeeper-operator-validating-webhook-configuration</code> 已创建；Service Endpoints 指向 9443；caBundle 已注入；证书 Secret 已创建</td></tr>
+      <tr><td>测试命名空间</td><td>已删除，测试 PVC 已清理</td></tr>
+      <tr><td>旧审计环境</td><td>3/3 Ready，Degraded=False</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<footer>
+  报告生成于 2026-12-02 · 基于提交 0cb2e66（含 validating webhook）· 测试执行：Claude Code
+</footer>
+
+</main>
+</body>
+</html>

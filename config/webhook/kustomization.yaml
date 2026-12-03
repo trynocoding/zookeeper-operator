@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: zookeeper-operator-system
+
+namePrefix: zookeeper-operator-
+
+resources:
+  - manifests.yaml
+  - service.yaml
+
+replacements:
+  - source:
+      kind: Service
+      name: zookeeper-operator-webhook-service
+      fieldPath: metadata.name
+    targets:
+      - select:
+          kind: ValidatingWebhookConfiguration
+        fieldPaths:
+          - webhooks.0.clientConfig.service.name
+  - source:
+      kind: Service
+      name: zookeeper-operator-webhook-service
+      fieldPath: metadata.namespace
+    targets:
+      - select:
+          kind: ValidatingWebhookConfiguration
+        fieldPaths:
+          - webhooks.0.clientConfig.service.namespace

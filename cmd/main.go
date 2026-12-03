@@ -12,10 +12,12 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/controller"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/version"
+	webhookv1alpha1 "github.com/zookeeper-operator/zookeeper-operator/internal/webhook/v1alpha1"
 )
 
 var scheme = runtime.NewScheme()
@@ -32,12 +34,16 @@ func main() {
 		enableLeaderElection bool
 		watchNamespace       string
 		clusterDomain        string
+		webhookCertDir       string
+		webhookPort          int
 	)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metrics endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", true, "Enable leader election for controller manager.")
 	flag.StringVar(&watchNamespace, "watch-namespace", "", "Namespace to watch. Empty means all namespaces.")
 	flag.StringVar(&clusterDomain, "cluster-domain", "cluster.local", "Kubernetes cluster DNS domain.")
+	flag.StringVar(&webhookCertDir, "webhook-cert-dir", "/tmp/k8s-webhook-server/serving-certs", "Directory containing the webhook TLS certificate and key.")
+	flag.IntVar(&webhookPort, "webhook-port", 9443, "Port the validating webhook server listens on.")
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
@@ -52,6 +58,7 @@ func main() {
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "zookeeper-operator.zookeeper.operator.io",
+		WebhookServer:          webhook.NewServer(webhook.Options{Port: webhookPort, CertDir: webhookCertDir}),
 	}
 	if watchNamespace != "" {
 		mgrOptions.Cache = cache.Options{
@@ -74,6 +81,14 @@ func main() {
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		logger.Error(err, "unable to create controller")
+		os.Exit(1)
+	}
+
+	if err := ctrl.NewWebhookManagedBy(mgr).
+		For(&v1alpha1.ZookeeperCluster{}).
+		WithValidator(&webhookv1alpha1.ZookeeperClusterValidator{}).
+		Complete(); err != nil {
+		logger.Error(err, "unable to create validating webhook")
 		os.Exit(1)
 	}
 

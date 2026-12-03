@@ -69,7 +69,7 @@ flowchart TB
     STS[StatefulSet<br/>OnDelete / Parallel]
     CM[ConfigMap<br/>zoo.cfg / logback / dynamic seed]
     SVC[Services<br/>headless / client / admin / metrics]
-    PDB[PodDisruptionBudget<br/>minAvailable = quorum]
+    PDB[PodDisruptionBudget<br/>按已验证的投票余量计算]
     DISC[Discovery ConfigMap]
     SEC[Superuser Secret<br/>digest auth for reconfig]
   end
@@ -89,13 +89,14 @@ flowchart TB
 
 - Go 1.24+
 - Docker
-- Kubernetes 1.28+（本机用 k3s/kind 均可）
+- Kubernetes 1.28+（本机用 k3s/kind 均可；不依赖 CRD CEL 校验特性）
 - `kubectl`
+- `openssl`（生成 webhook 自签证书）
 
 ### 构建与部署
 
 ```bash
-# 1. 生成 CRD / deepcopy / RBAC
+# 1. 生成 CRD / deepcopy / RBAC / webhook 配置
 make generate manifests
 
 # 2. 构建 operator 镜像
@@ -107,8 +108,13 @@ kind load docker-image zookeeper-operator:dev
 # docker save zookeeper-operator:dev -o /tmp/op.tar
 # ctr -n k8s.io images import /tmp/op.tar
 
-# 4. 部署 operator 与 CRD
-kubectl apply -k config/default
+# 4. 创建 webhook 证书并部署（make deploy 依次：生成证书 Secret、
+#    apply config/default、把 CA 注入 ValidatingWebhookConfiguration）
+make deploy
+# 等价分步：
+# make webhook-certs
+# kubectl apply -k config/default
+# make webhook-ca
 
 # 5. 创建 3 节点集群
 kubectl apply -f config/samples/zk_v1alpha1_zookeepercluster.yaml
@@ -146,6 +152,134 @@ kubectl patch zk zk --type merge -p '{"spec":{"operation":{"stopped":false}}}'
 # 暂停调谐（不改变现有资源）
 kubectl patch zk zk --type merge -p '{"spec":{"operation":{"paused":true}}}'
 ```
+
+### 手动审批升级
+
+```bash
+# 启用手动审批
+kubectl patch zk zk --type merge -p '{"spec":{"upgrade":{"strategy":"Manual"}}}'
+
+# 触发配置变更（不会立即滚动）
+kubectl patch zk zk --type merge -p '{"spec":{"config":{"syncLimit":4}}}'
+
+# 查看冻结的计划与批准阈值
+kubectl get zk zk -o jsonpath='{.status.operation.phase} {.status.operation.planHash}{"\n"}'
+
+# 按显示的 hash 批准；再次修改 spec 会生成新 hash，需要重新批准
+kubectl annotate zk zk zookeeper.operator.io/approve-upgrade=<planHash> --overwrite
+```
+
+升级失败后，把镜像/配置改回旧值即可回滚：只要旧 revision 仍在至少一个 serving 投票
+Pod 上运行，Operator 会重新发布旧模板并定向重启故障 Pod。`Manual` 策略下 spec 代际
+变化会生成新的 plan hash，回滚同样需要重新批准。已发布的模板不等于已验证：如果目标
+revision 尚未在已提交的健康投票者上运行，Operator 不会用它强制重建暂时不健康的旧 Pod。
+
+### 单节点/双节点升级
+
+单节点（或两节点且没有 quorum 余量）升级必然短暂失去 quorum，默认会等待。显式接受
+这次停机：
+
+```bash
+kubectl annotate zk zk zookeeper.operator.io/allow-downtime-restart=true --overwrite
+```
+
+Operator 只对选定的 Pod 使用 UID 固定的 Delete，不修改 PDB，也不放宽节点 drain 的
+保护；升级完成后可以移除注解。`Manual` 策略仍需 `approve-upgrade`。
+
+### 准入 webhook
+
+跨字段校验由 validating webhook 执行，不依赖 CRD CEL，因此在 Kubernetes 1.28+ 上行为一致。覆盖：
+
+- AdminServer / metrics 端口与 2181、2888、3888 冲突，以及两者使用同一端口；
+- `config.extra` 保留键（dataDir、clientPort、`server.*`、`group.*`、`weight.*` 等）与非法属性语法；
+- `4lw.commands.whitelist` 必须是小写命令名；
+- `jvm.extraOptions` 每个元素必须是一个不含空白的 JVM 参数，且不得覆盖 skipACL / superDigest；
+  被拒绝的值不会回显到 API 错误或 Event；
+- `metadata.name` 必须是 DNS-1035 label 且不超过 54 字符，确保生成的 Service 名不超过
+  63 字符；仅影响创建，已有对象的 metadata-only 更新不被阻塞；
+- ServiceMonitor / PrometheusRule 尚未实现；
+- `paused` 与 `stopped` 不能同时开启；
+- `disruptionBudget.minAvailable` 不得低于当前副本的 quorum；
+- `stopped` 要求数据卷和事务日志卷均为持久化卷；
+- AdminServer Service 必须为 ClusterIP；
+- 存储容量、访问模式、卷模式、存储类与事务日志卷布局创建后不可变。
+
+证书由 `hack/webhook-certs.sh` 生成自签 CA 与服务端证书，保存在
+`zookeeper-operator-system/zookeeper-operator-webhook-cert`，CA bundle 注入
+`zookeeper-operator-validating-webhook-configuration`。不依赖 cert-manager。
+
+```bash
+# 轮换证书（certwatcher 会自动重载，无需重启 Pod）
+make webhook-certs
+
+# 证书或服务异常时排查
+kubectl -n zookeeper-operator-system get endpoints zookeeper-operator-webhook-service
+kubectl -n zookeeper-operator-system logs deploy/zookeeper-operator | grep -i webhook
+kubectl get validatingwebhookconfiguration zookeeper-operator-validating-webhook-configuration -o yaml | grep caBundle
+```
+
+webhook 使用 `failurePolicy: Fail`：证书、Service 或 Operator 不可用时，CR 的创建和更新会被拒绝，避免绕过校验。metadata-only 更新（finalizer、审批注解）不会被已有 spec 的历史校验阻塞。
+
+### 数据保留与恢复
+
+`storage.*.reclaimPolicy` 默认 `Retain`。删除 CR 后 PVC 保留，重建同名 CR 时 Operator
+会安全阻塞并报告 `existing PVC ... requires explicit recovery`，不会擅自接管或启动。
+维护者确认卷归属后按以下步骤恢复：
+
+```bash
+NS=<namespace>
+
+# 1. 确认 PVC 仍在，并记录卷内已提交的成员配置版本
+kubectl -n "$NS" get pvc
+# 挂载任一 data PVC 读取最新 dynamic 配置（示例）
+cat <<'EOF' | kubectl -n "$NS" apply -f -
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pvc-inspect
+spec:
+  restartPolicy: Never
+  containers:
+    - name: inspect
+      image: zookeeper:3.9.7
+      command: ["sleep", "600"]
+      volumeMounts:
+        - name: data
+          mountPath: /inspect
+  volumes:
+    - name: data
+      persistentVolumeClaim:
+        claimName: data-zk-0
+EOF
+kubectl -n "$NS" exec pvc-inspect -- sh -c 'ls -1 /inspect/conf/zoo.cfg.dynamic.* | sort -t. -k3 -V | tail -1'
+kubectl -n "$NS" exec pvc-inspect -- sh -c 'cat /inspect/conf/zoo.cfg.dynamic.<version>'
+kubectl -n "$NS" delete pod pvc-inspect
+
+# 2. 重建同名 CR（与保留卷的副本数、存储布局一致）
+kubectl apply -f config/samples/zk_v1alpha1_zookeepercluster.yaml
+# 此时状态应显示 existing PVC ... requires explicit recovery
+
+# 3. 写入恢复记录：原成员数量与已提交配置版本（十六进制，不带 0x）
+kubectl patch zk zk --subresource=status --type=merge \
+  -p '{"status":{"recoveryReplicas":3,"recoveryVersion":"10000016b"}}'
+
+# 4. 把 PVC 归属记录更新为新 CR 的 UID（对 data-* 与 datalog-* 卷都执行）
+CRUID=$(kubectl -n "$NS" get zk zk -o jsonpath='{.metadata.uid}')
+kubectl -n "$NS" label pvc -l app.kubernetes.io/instance=zk \
+  zookeeper.operator.io/cluster-uid="$CRUID" --overwrite
+
+# 5. 观察恢复：先按原成员形成 quorum，再回到期望副本数
+kubectl -n "$NS" get zk zk -o jsonpath='{.status.operation.phase} {.status.operation.message}{"\n"}'
+```
+
+恢复过程中 Operator 先以 `recoveryReplicas` 启动原投票成员，确认原配置可读且 quorum
+形成后才调谐新的副本目标。`recoveryReplicas` 非零时，记录的每个 data/datalog PVC 都必须
+存在且带新 CR UID；任一缺失或归属不符都会硬阻塞并报告，不会用空卷重建。恢复期间 init
+容器若发现数据卷没有可用的动态配置，也会拒绝用 seed 重新 bootstrap 空 ensemble。
+
+若确认数据可以丢弃，先显式清除 `status.recoveryReplicas`/`recoveryVersion` 并删除旧 PVC，
+再按新集群重建；不要通过补一个空卷来“恢复”。若无法确认原成员集合或配置版本，保持停机
+并人工核对卷内容，不要根据新目标猜测启动范围。`reclaimPolicy: Delete` 的卷不适用本流程。
 
 ### 三节点现场验证
 
@@ -220,12 +354,14 @@ spec:
 ## 目录结构
 
 ```
-api/v1alpha1/               API 类型、默认值/校验标记、deepcopy
+api/v1alpha1/               API 类型、OpenAPI 约束、deepcopy
 cmd/                        manager 入口
 internal/controller/        调谐器、plan、status、finalizer
 internal/build/             纯函数资源构造（zoo.cfg / STS / Service / PDB / discovery）
 internal/ensemble/          ZooKeeper 客户端（/zookeeper/config、AdminServer、reconfig）
-config/                     CRD / RBAC / manager / samples
+internal/webhook/v1alpha1/  准入校验（跨字段、不可变字段、保留键）
+config/                     CRD / RBAC / manager / webhook / samples
+hack/                       webhook 证书生成脚本
 docs/design/                设计文档与实现说明
 test/                       e2e 脚本（占位）
 ```
@@ -240,17 +376,26 @@ go vet ./...
 go test -race ./...
 ```
 
+指定 `KUBEBUILDER_ASSETS`（包含 envtest 的 `kube-apiserver` 和 `etcd`），可以用本地 API
+Server 检查静态 ConfigMap 的 SSA 及 NotReady Pod 的 Eviction 判定，不会连接现有集群：
+
+```bash
+KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -run '^TestAPIServer$'
+```
+
 当前覆盖：
 
 - `zoo.cfg` 生成、保留键拒绝、purgeInterval 校验；
 - dynamic seed 排序、config hash；
 - StatefulSet 关键字段（Parallel / OnDelete / 探针 / init 脚本 / PVC）；
-- PDB 按 quorum；
+- PDB 按已验证的投票余量计算；无法验证 quorum 时，阻止通过 Eviction API 驱逐运行中的 NotReady Pod；
 - `/zookeeper/config` 解析、superuser digest、reconfig server line；
 - planner 的 bootstrap、成员变更阶段、停止恢复和不匹配成员表的阻塞；
 - status 的 Available / Degraded / ConfigurationReady / operation；
 - rollout victim 选择（follower 优先、leader 最后、排除非投票者、单节点保护）；
-- PVC 保留策略。
+- PVC 保留策略；
+- webhook 的端口冲突、保留键、4lw、JVM 安全属性、PDB 下限、停止持久化要求、
+  AdminServer ClusterIP 约束与存储布局不可变性。
 
 ---
 
@@ -268,9 +413,21 @@ go test -race ./...
 
 ## 使用与升级边界
 
-- 单节点或双节点没有在线滚动余量。自动滚动会等待，扩充投票成员后才能继续；计划停机单独管理。
-- StatefulSet 卷模板不可变，在线扩容仍在路线图中。旧版未标记归属的 PVC 可以继续由现有 StatefulSet 挂载，自动清理会保留它们。重建同名集群时，已有 PVC 需要显式恢复处理。
-- 旧版已经停在零副本、且没有可信恢复记录的集群，应先核实停止前的成员数和保留卷。恢复原集群的管理 Secret 时需保留正确的 CR 所有者和原凭据。
+- 单节点或双节点没有在线滚动余量。自动滚动会等待；显式设置
+  `zookeeper.operator.io/allow-downtime-restart=true` 后 Operator 才会定向重启，且只绕过
+  该 Pod 的 Eviction，不修改 PDB。计划停机仍单独管理。
+- StatefulSet 卷模板不可变，在线扩容仍在路线图中。旧版未标记归属的 PVC 可以继续由现有
+  StatefulSet 挂载，自动清理会保留它们；但在**新 ordinal** 扩容前，已存在的 PVC 必须带
+  `zookeeper.operator.io/cluster-uid=<当前 CR UID>`，否则阻塞。缺失的新 ordinal PVC 由
+  StatefulSet 正常创建。如果旧模板创建的卷未带 UID 标签，日后缩容再扩容前需人工确认并补上
+  标签。init 容器会检查 `myid` 是否匹配 ordinal，但这不能证明卷的集群归属。
+- 旧版已经停在零副本、且没有可信恢复记录的集群，应先核实停止前的成员数和保留卷。恢复
+  原集群的管理 Secret 时需保留正确的 CR 所有者和原凭据。
+- `metadata.name` 超过 54 字符或不是 DNS-1035 label 的历史 CR 会在 reconcile 阶段报明确
+  错误；这些名称本来也无法生成合法的 Service。通过旧绕过方式写入的含空白 JVM 参数会在
+  升级后 fail-closed，需要改成“一个元素一个参数”。
+- 升级失败后，如果所有 Pod 都已滚到故障 revision，服务端没有可用的旧 revision 证据；
+  此时需要人工恢复，而不是依赖 CR 回滚。
 - 默认清单部署在 `zookeeper-operator-system`，只管理 `default`。调整管理范围时同时修改 Deployment 的 `--watch-namespace` 和工作负载 RoleBinding。旧版同名 ClusterRoleBinding 需要在确认新绑定生效后单独移除，重新 apply 不会删除它。
 - AdminServer Service 限于 ClusterIP。默认管理路径核对 Zab 阶段与 leader 身份，关闭 AdminServer 时，观测改用白名单中的 4lw `srvr` 和 ZooKeeper 事务 epoch。
 

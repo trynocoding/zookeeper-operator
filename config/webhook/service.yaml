@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: webhook-service
+  namespace: zookeeper-operator-system
+  labels:
+    app.kubernetes.io/name: zookeeper-operator
+spec:
+  selector:
+    app.kubernetes.io/name: zookeeper-operator
+  ports:
+    - name: webhook
+      port: 443
+      targetPort: webhook

@@ -194,15 +194,19 @@ func disruptionFloor(zk *v1alpha1.ZookeeperCluster, obs *observed, desired int32
 		// required for the pending membership or workload transition.
 		return max(current, int32(len(obs.pods)), v1alpha1.Quorum(votingSize(obs.config))) + obs.unownedPods
 	}
-	nonVoting := obs.unownedPods
-	for i := range obs.pods {
-		pod := &obs.pods[i]
-		status := statusByPod(obs, pod.Name)
-		if !votingMember(obs.config, podID(pod.Name)) || status != nil && status.Voting != nil && !*status.Voting {
-			nonVoting++
-		}
+	quorum := v1alpha1.Quorum(votingSize(obs.config))
+	headroom := int32(readyVoting(obs)) - quorum
+	if headroom < 0 {
+		// IfHealthyBudget admits running NotReady pods when currentHealthy
+		// reaches minAvailable, even with zero disruptionsAllowed. A NotReady
+		// voter may still be participating. Until we've verified quorum, keep
+		// the floor out of reach even if every expected pod becomes Ready.
+		return max(current, int32(len(obs.pods))) + obs.unownedPods + 1
 	}
-	return v1alpha1.Quorum(votingSize(obs.config)) + nonVoting
+	// PDB counts Ready pods, not voters. Cap the budget at the number of
+	// surplus synchronized voters, even if every eviction hits a voter.
+	ready := int32(readyCount(obs)) + obs.unownedPods
+	return ready - headroom
 }
 
 func available(obs *observed, zk *v1alpha1.ZookeeperCluster) bool {
@@ -241,33 +245,166 @@ func rolloutProgress(obs *observed, desired *appsv1.StatefulSet) (total, updated
 	return total, updated
 }
 
-// chooseRolloutVictim picks one pod to restart. It refuses to act unless the ensemble is
-// healthy and removing one member leaves a quorum. Followers go before the leader.
-func (r *ClusterReconciler) chooseRolloutVictim(obs *observed, desired *appsv1.StatefulSet) (*corev1.Pod, error) {
+// allowDowntimeRestart reports whether the user explicitly accepted a
+// temporary loss of quorum for a targeted pod restart.
+func allowDowntimeRestart(zk *v1alpha1.ZookeeperCluster) bool {
+	if zk == nil {
+		return false
+	}
+	value, ok := zk.Annotations[build.AllowDowntimeRestartAnnotation]
+	if !ok {
+		return false
+	}
+	enabled, err := strconv.ParseBool(strings.TrimSpace(value))
+	return err == nil && enabled
+}
+
+func memberInConfig(cfg *ensemble.Config, id int32) bool {
+	if cfg == nil {
+		return false
+	}
+	for _, member := range cfg.Members {
+		if member.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// podFailedLocally reports positive evidence that the ZooKeeper process is not
+// running. It deliberately does not treat "not Ready" alone as failure: a pod
+// whose readiness probe fails may still be a live voter.
+func podFailedLocally(pod *corev1.Pod) bool {
+	switch pod.Status.Phase {
+	case corev1.PodPending, corev1.PodFailed, corev1.PodSucceeded:
+		return true
+	}
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name != build.ZookeeperContainerName {
+			continue
+		}
+		return status.State.Terminated != nil || status.State.Waiting != nil
+	}
+	return false
+}
+
+func stalePodRestartable(obs *observed, pod *corev1.Pod, desiredRevision string, pendingJoin int32, allowDowntime bool) bool {
+	if pod.DeletionTimestamp != nil {
+		return false
+	}
+	if pod.Annotations[build.RevisionAnnotation] == desiredRevision {
+		return false
+	}
+	id := podID(pod.Name)
+	if id == pendingJoin && !memberInConfig(obs.config, id) {
+		return true
+	}
+	if votingMember(obs.config, id) && podFailedLocally(pod) {
+		return true
+	}
+	return allowDowntime && !servingMember(obs, pod)
+}
+
+// safeStalePod only selects a stale pod if the replacement template is
+// already serving on a committed voter. A published template alone may be bad.
+// Config voters are preferred over a pending joining pod. Pods at or above
+// limit are being removed by a scale-down and are not rollout victims.
+func safeStalePod(obs *observed, desiredRevision string, pendingJoin int32, allowDowntime bool, limit int32) *corev1.Pod {
+	if !revisionHasServingVoter(obs, desiredRevision) {
+		return nil
+	}
+	var fallback *corev1.Pod
+	for i := range obs.pods {
+		pod := &obs.pods[i]
+		if limit >= 0 && podOrdinal(pod.Name) >= limit {
+			continue
+		}
+		if !stalePodRestartable(obs, pod, desiredRevision, pendingJoin, allowDowntime) {
+			continue
+		}
+		if votingMember(obs.config, podID(pod.Name)) {
+			return pod
+		}
+		if fallback == nil {
+			fallback = pod
+		}
+	}
+	return fallback
+}
+
+// revisionHasServingVoter verifies a revision against a committed participant,
+// not against a joining pod that happens to be synchronized.
+func revisionHasServingVoter(obs *observed, desiredRevision string) bool {
+	if desiredRevision == "" || obs.config == nil {
+		return false
+	}
+	for i := range obs.pods {
+		pod := &obs.pods[i]
+		if pod.Annotations[build.RevisionAnnotation] == desiredRevision && votingMember(obs.config, podID(pod.Name)) && servingVoter(obs, pod) {
+			return true
+		}
+	}
+	return false
+}
+
+// chooseRolloutVictim picks one pod to restart. A pod that is provably not
+// voting can be restarted without eviction headroom; serving voters require
+// either headroom or the explicit allow-downtime-restart annotation.
+func (r *ClusterReconciler) chooseRolloutVictim(zk *v1alpha1.ZookeeperCluster, obs *observed, desired *appsv1.StatefulSet) (*corev1.Pod, bool, error) {
 	if desired == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	if obs.config == nil {
-		return nil, fmt.Errorf("waiting for a trustworthy ensemble configuration")
+		return nil, false, fmt.Errorf("waiting for a trustworthy ensemble configuration")
+	}
+	desiredRevision := ""
+	if desired.Spec.Template.Annotations != nil {
+		desiredRevision = desired.Spec.Template.Annotations[build.RevisionAnnotation]
+	}
+	allowDowntime := allowDowntimeRestart(zk)
+	pendingJoin := int32(0)
+	if zk != nil {
+		pendingJoin = zk.Status.PendingJoin
 	}
 	quorum := int(v1alpha1.Quorum(votingSize(obs.config)))
 	ready := readyVoting(obs)
+	limit := int32(-1)
+	if desired.Spec.Replicas != nil {
+		limit = *desired.Spec.Replicas
+	}
+
+	if victim := safeStalePod(obs, desiredRevision, pendingJoin, allowDowntime, limit); victim != nil {
+		if ready < quorum && !allowDowntime {
+			return nil, false, fmt.Errorf("waiting for quorum or %s=%q before restarting %s", build.AllowDowntimeRestartAnnotation, "true", victim.Name)
+		}
+		return victim, true, nil
+	}
+
 	if ready-1 < quorum {
-		return nil, fmt.Errorf("waiting for quorum headroom: %d ready, %d required", ready, quorum+1)
-	}
-	if leaderPod(obs) == "" {
-		return nil, fmt.Errorf("waiting for a leader before restarting members")
-	}
-	for i := range obs.pods {
-		if votingMember(obs.config, podID(obs.pods[i].Name)) && !servingVoter(obs, &obs.pods[i]) {
-			return nil, fmt.Errorf("waiting for voting pod %s to sync", obs.pods[i].Name)
+		if !allowDowntime {
+			return nil, false, fmt.Errorf("waiting for quorum headroom: %d ready, %d required", ready, quorum+1)
+		}
+	} else {
+		if leaderPod(obs) == "" {
+			return nil, false, fmt.Errorf("waiting for a leader before restarting members")
+		}
+		for i := range obs.pods {
+			if votingMember(obs.config, podID(obs.pods[i].Name)) && !servingVoter(obs, &obs.pods[i]) {
+				return nil, false, fmt.Errorf("waiting for voting pod %s to sync", obs.pods[i].Name)
+			}
 		}
 	}
 
-	desiredRevision := desired.Spec.Template.Annotations[build.RevisionAnnotation]
+	bypassPDB := ready-1 < quorum // only reachable with the downtime annotation
 	var followers, leaders []*corev1.Pod
 	for i := range obs.pods {
 		pod := &obs.pods[i]
+		if pod.DeletionTimestamp != nil {
+			continue
+		}
+		if limit >= 0 && podOrdinal(pod.Name) >= limit {
+			continue
+		}
 		if !votingMember(obs.config, podID(pod.Name)) || !servingVoter(obs, pod) || pod.Annotations[build.RevisionAnnotation] == desiredRevision {
 			continue
 		}
@@ -279,12 +416,26 @@ func (r *ClusterReconciler) chooseRolloutVictim(obs *observed, desired *appsv1.S
 		}
 	}
 	if len(followers) > 0 {
-		return followers[0], nil
+		return followers[0], bypassPDB, nil
 	}
 	if len(leaders) > 0 {
-		return leaders[0], nil
+		return leaders[0], bypassPDB, nil
 	}
-	return nil, nil
+	// No candidate. If a committed voter is still stale or not serving, wait;
+	// do not report completion. Non-voters are intentionally not rolled.
+	for i := range obs.pods {
+		pod := &obs.pods[i]
+		if pod.DeletionTimestamp != nil || (limit >= 0 && podOrdinal(pod.Name) >= limit) {
+			continue
+		}
+		if !votingMember(obs.config, podID(pod.Name)) {
+			continue
+		}
+		if !servingVoter(obs, pod) || pod.Annotations[build.RevisionAnnotation] != desiredRevision {
+			return nil, false, fmt.Errorf("waiting for voting pod %s to sync or become restartable", pod.Name)
+		}
+	}
+	return nil, false, nil
 }
 
 func planHash(zk *v1alpha1.ZookeeperCluster, res *build.Resources) string {

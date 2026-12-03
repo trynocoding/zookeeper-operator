@@ -67,7 +67,7 @@ type ClusterReconciler struct {
 // +kubebuilder:rbac:groups=zookeeper.operator.io,resources=zookeeperclusters/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=zookeeper.operator.io,resources=zookeeperclusters/finalizers,verbs=update
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=core,resources=pods/eviction,verbs=create
 // +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=core,resources=services;configmaps,verbs=get;list;watch;create;update;patch;delete
@@ -148,7 +148,8 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	}
 
 	plan := r.plan(zk, obs)
-	if obs.sts == nil && !zk.Spec.Operation.Stopped {
+	if !zk.Spec.Operation.Stopped &&
+		(obs.sts == nil || statefulReplicas(obs.sts) == 0 || zk.Status.RecoveryReplicas != 0) {
 		if err := r.checkBootstrapPVCs(ctx, zk); err != nil {
 			return r.fail(ctx, zk, obs, err)
 		}
@@ -160,7 +161,10 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	}
 	// Do not start a membership change while a rollout is still in progress;
 	// let the rollout finish and process the new target on a later reconcile.
-	if isMembershipAction(plan.kind) && upgradeOperationActive(zk.Status.Operation) {
+	// A scale-up that would add quorum headroom is allowed to break a rollout
+	// that cannot make progress (for example a single-node upgrade).
+	if isMembershipAction(plan.kind) && upgradeOperationActive(zk.Status.Operation) &&
+		!r.shouldPrioritizeMembership(zk, obs, plan) {
 		plan.kind = actionNone
 		plan.stsReplicas = statefulReplicas(obs.sts)
 		deferredMembership = true
@@ -231,11 +235,22 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 			}
 		}
 	}
-	if obs.sts != nil && (plan.kind != actionNone || zk.Spec.Operation.Stopped) {
-		if err := r.keepRunningRevision(ctx, zk, obs.sts, res); err != nil {
+	desiredRevision := ""
+	if res.StatefulSet != nil && res.StatefulSet.Spec.Template.Annotations != nil {
+		desiredRevision = res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation]
+	}
+	rollback := revisionHasServingVoter(obs, desiredRevision)
+	if obs.sts != nil && (plan.kind != actionNone || zk.Spec.Operation.Stopped) &&
+		!(rollback && !zk.Spec.Operation.Stopped) {
+		if err := r.keepRunningRevision(ctx, zk, obs.sts, res, plan.stsReplicas == 0); err != nil {
 			return r.fail(ctx, zk, obs, err)
 		}
 	}
+	publishedRevision := desiredRevision
+	if res.StatefulSet != nil && res.StatefulSet.Spec.Template.Annotations != nil {
+		publishedRevision = res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation]
+	}
+	membershipGateDeferred := false
 	if obs.sts != nil && statefulReplicas(obs.sts) > 0 && !zk.Spec.Operation.Stopped &&
 		(plan.kind == actionResize || plan.kind == actionShrink || plan.kind == actionAddMember || plan.kind == actionRemoveMember) {
 		protected, err := r.membershipDisruptionsBlocked(ctx, zk, res.PodDisruptionBudget)
@@ -247,6 +262,7 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 			plan.stsReplicas = statefulReplicas(obs.sts)
 			plan.message = "waiting for the disruption budget to block concurrent evictions"
 			res.StatefulSet.Spec.Replicas = &plan.stsReplicas
+			membershipGateDeferred = true
 		}
 	}
 	if plan.kind == actionShrink {
@@ -270,8 +286,20 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 			return ctrl.Result{RequeueAfter: requeueNormal}, r.updateStatus(ctx, zk, obs, res, op)
 		}
 	}
+	if obs.sts != nil && zk.Status.RecoveryReplicas == 0 && !zk.Spec.Operation.Stopped &&
+		plan.stsReplicas > statefulReplicas(obs.sts) {
+		if err := r.checkScaleUpPVCs(ctx, zk, obs.sts, statefulReplicas(obs.sts), plan.stsReplicas); err != nil {
+			return r.fail(ctx, zk, obs, err)
+		}
+	}
 	if err := r.apply(ctx, zk, res); err != nil {
 		return r.fail(ctx, zk, obs, err)
+	}
+
+	// A failed revision can leave a pod that will never sync. Once a known-good
+	// template has been published, restart that pod instead of waiting forever.
+	if !membershipGateDeferred && r.canForceRollout(zk, obs, plan, publishedRevision) {
+		plan.kind = actionRollout
 	}
 
 	if plan.kind == actionNone && !zk.Spec.Operation.Stopped && obs.sts != nil &&
@@ -345,7 +373,7 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		result.RequeueAfter = requeueFast
 
 	case actionRollout:
-		victim, err := r.chooseRolloutVictim(obs, res.StatefulSet)
+		victim, bypassPDB, err := r.chooseRolloutVictim(zk, obs, res.StatefulSet)
 		if err != nil {
 			// Not an error: wait for the ensemble to be healthy enough to roll.
 			op = startOperation(op, v1alpha1.OperationTypeUpgrade, v1alpha1.OperationPhaseRolling, err.Error())
@@ -361,20 +389,34 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		op = startOperation(op, v1alpha1.OperationTypeUpgrade, v1alpha1.OperationPhaseRolling,
 			fmt.Sprintf("restarting pod %s", victim.Name))
 		op.Progress = build.FormatProgress(updated, total)
-		uid := victim.UID
-		eviction := &policyv1.Eviction{
-			ObjectMeta:    metav1.ObjectMeta{Name: victim.Name, Namespace: victim.Namespace},
-			DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
-		}
-		if err := r.SubResource("eviction").Create(ctx, victim, eviction); apierrors.IsTooManyRequests(err) {
-			op.Message = fmt.Sprintf("waiting for the disruption budget to allow eviction of %s", victim.Name)
-			result.RequeueAfter = requeueNormal
-			break
-		} else if apierrors.IsNotFound(err) {
-			result.RequeueAfter = requeueFast
-			break
-		} else if err != nil {
-			return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("evicting pod %s: %w", victim.Name, err))
+		if bypassPDB {
+			// The PDB cannot distinguish voters from non-voters; this pod is
+			// either provably outside readyVoting or the user explicitly opted in.
+			if err := r.Delete(ctx, victim, deleteUID(victim)); err != nil {
+				if apierrors.IsNotFound(err) {
+					result.RequeueAfter = requeueFast
+					break
+				}
+				return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("deleting pod %s: %w", victim.Name, err))
+			}
+			r.Recorder.Eventf(zk, corev1.EventTypeWarning, "PodDirectRestart",
+				"deleted ZooKeeper pod %s directly (PDB bypass)", victim.Name)
+		} else {
+			uid := victim.UID
+			eviction := &policyv1.Eviction{
+				ObjectMeta:    metav1.ObjectMeta{Name: victim.Name, Namespace: victim.Namespace},
+				DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
+			}
+			if err := r.SubResource("eviction").Create(ctx, victim, eviction); apierrors.IsTooManyRequests(err) {
+				op.Message = fmt.Sprintf("waiting for the disruption budget to allow eviction of %s", victim.Name)
+				result.RequeueAfter = requeueNormal
+				break
+			} else if apierrors.IsNotFound(err) {
+				result.RequeueAfter = requeueFast
+				break
+			} else if err != nil {
+				return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("evicting pod %s: %w", victim.Name, err))
+			}
 		}
 		logger.Info("restarting ZooKeeper pod", "pod", victim.Name, "role", roleOf(obs, victim.Name))
 		r.Recorder.Eventf(zk, corev1.EventTypeNormal, "PodRestarted", "restarted ZooKeeper pod %s", victim.Name)
@@ -400,7 +442,11 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 						op.Progress = build.FormatProgress(total, total)
 					}
 				}
-				op.Message = "cluster is stable"
+				if deferredMembership {
+					op.Message = "membership change pending; operation settled"
+				} else {
+					op.Message = "cluster is stable"
+				}
 			}
 			op = settleOperation(op)
 			if wasActive && op.Phase == v1alpha1.OperationPhaseCompleted {
@@ -425,7 +471,8 @@ func (r *ClusterReconciler) checkpoint(ctx context.Context, zk *v1alpha1.Zookeep
 	return ctrl.Result{RequeueAfter: requeueFast}, err
 }
 
-func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet, res *build.Resources) error {
+func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha1.ZookeeperCluster, sts *appsv1.StatefulSet, res *build.Resources, allowMissingStatic bool) error {
+	desiredHash := res.ConfigHash
 	var config corev1.ConfigMap
 	err := r.liveReader().Get(ctx, client.ObjectKeyFromObject(res.ConfigMap), &config)
 	if err != nil && !apierrors.IsNotFound(err) {
@@ -438,11 +485,63 @@ func (r *ClusterReconciler) keepRunningRevision(ctx context.Context, zk *v1alpha
 		res.ConfigMap.Data["zoo.cfg"] = config.Data["zoo.cfg"]
 		res.ConfigMap.Data["logback.xml"] = config.Data["logback.xml"]
 	}
-	// When the ConfigMap is missing, apply recreates it from the desired render.
+	// When the mutable ConfigMap is missing, apply recreates it from the desired
+	// render. The static ConfigMap is different: the live template references an
+	// immutable revision, so it must exist or be reconstructable.
 	res.StatefulSet.Spec.Template = *sts.Spec.Template.DeepCopy()
-	res.ConfigHash = res.StatefulSet.Spec.Template.Annotations[build.ConfigHashAnnotation]
-	res.StaticConfig = nil
-	return nil
+	liveHash := res.StatefulSet.Spec.Template.Annotations[build.ConfigHashAnnotation]
+	res.ConfigHash = liveHash
+	if !usesPinnedConfig(&res.StatefulSet.Spec.Template) {
+		res.StaticConfig = nil
+		return nil
+	}
+	staticName := ""
+	for _, volume := range res.StatefulSet.Spec.Template.Spec.Volumes {
+		if volume.Name == build.StaticConfigVolumeName && volume.ConfigMap != nil {
+			staticName = volume.ConfigMap.Name
+			break
+		}
+	}
+	if staticName == "" {
+		return fmt.Errorf("running revision %s has a static-config volume without a ConfigMap reference", liveHash)
+	}
+	if want := build.StaticConfigMapName(zk, liveHash); staticName != want {
+		return fmt.Errorf("running revision %s references static ConfigMap %s, want %s", liveHash, staticName, want)
+	}
+
+	var static corev1.ConfigMap
+	err = r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: staticName}, &static)
+	switch {
+	case err == nil:
+		if !ownedObject(&static, zk) {
+			return fmt.Errorf("ConfigMap %s is not controlled by %s", static.Name, zk.Name)
+		}
+		zooCfg, logback := static.Data["zoo.cfg"], static.Data["logback.xml"]
+		if build.ConfigHash(zooCfg, logback) != liveHash {
+			return fmt.Errorf("static ConfigMap %s content does not match running revision %s", static.Name, liveHash)
+		}
+		// Build the apply payload separately: the live ConfigMap contains
+		// server-owned metadata and can carry fields managed by other clients.
+		res.StaticConfig = build.StaticConfigMap(zk, liveHash, zooCfg, logback)
+		return nil
+	case !apierrors.IsNotFound(err):
+		return err
+	}
+
+	zooCfg, logback := res.ConfigMap.Data["zoo.cfg"], res.ConfigMap.Data["logback.xml"]
+	if build.ConfigHash(zooCfg, logback) == liveHash {
+		res.StaticConfig = build.StaticConfigMap(zk, liveHash, zooCfg, logback)
+		return nil
+	}
+	if desiredHash == liveHash && res.StaticConfig != nil {
+		// The desired static ConfigMap already names the running revision.
+		return nil
+	}
+	if allowMissingStatic {
+		res.StaticConfig = nil
+		return nil
+	}
+	return fmt.Errorf("running revision %s requires static ConfigMap %s, which is missing; restore it or the running config before rebuilding pods", liveHash, staticName)
 }
 
 func usesPinnedConfig(template *corev1.PodTemplateSpec) bool {
@@ -817,7 +916,20 @@ func completedOperation(op v1alpha1.OperationStatus, message string) v1alpha1.Op
 
 func settleOperation(op v1alpha1.OperationStatus) v1alpha1.OperationStatus {
 	switch op.Phase {
-	case v1alpha1.OperationPhaseNone, v1alpha1.OperationPhaseCompleted, v1alpha1.OperationPhaseFailed, "":
+	case v1alpha1.OperationPhaseNone, v1alpha1.OperationPhaseCompleted, "":
+		return op
+	case v1alpha1.OperationPhaseFailed:
+		// The reconciler only settles an operation from a stable path, so a
+		// failed operation reaching here means the underlying fault has been
+		// corrected. Close it so Degraded clears while retaining the cause.
+		now := metav1.Now()
+		op.Phase = v1alpha1.OperationPhaseCompleted
+		op.CompletedAt = &now
+		if op.Message == "" {
+			op.Message = "recovered from previous failure"
+		} else {
+			op.Message = "recovered from previous failure: " + op.Message
+		}
 		return op
 	default:
 		now := metav1.Now()

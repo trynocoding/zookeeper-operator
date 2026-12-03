@@ -35,14 +35,24 @@ generate: controller-gen
 manifests: controller-gen
 	$(CONTROLLER_GEN) crd paths=./api/... output:crd:artifacts:config=config/crd/bases
 	$(CONTROLLER_GEN) rbac:roleName=zookeeper-operator-manager paths=./internal/controller/... output:rbac:artifacts:config=config/rbac
+	$(CONTROLLER_GEN) webhook paths=./internal/webhook/... output:webhook:artifacts:config=config/webhook
 
 .PHONY: docker-build
 docker-build:
 	docker build -t $(IMG) .
 
+.PHONY: webhook-certs
+webhook-certs:
+	./hack/webhook-certs.sh
+
+.PHONY: webhook-ca
+webhook-ca:
+	./hack/webhook-certs.sh --ca-only
+
 .PHONY: deploy
-deploy:
+deploy: webhook-certs
 	kubectl apply -k config/default
+	./hack/webhook-certs.sh --ca-only
 
 .PHONY: undeploy
 undeploy:
