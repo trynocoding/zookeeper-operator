@@ -12,7 +12,7 @@ The operator is in development and has not been released. Unless explicitly requ
 
 ## Build and Development
 
-Use Go 1.24 or newer. Docker and `kubectl` are needed for the local cluster workflow.
+Use Go 1.27.4 or newer. For CI-equivalent checks, use the `make` targets, which select the exact Go version from `go.mod`. Docker and `kubectl` are needed for the local cluster workflow.
 
 - `make build` formats and vets the Go code, then writes `bin/manager`.
 - `make test` runs all Go tests. `make vet` runs static checks without building the manager.

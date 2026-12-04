@@ -1,4 +1,6 @@
 SHELL := /bin/bash
+# Match the toolchain installed by CI from go.mod, even with a newer host Go.
+export GOTOOLCHAIN := go$(shell awk '$$1 == "go" { print $$2; exit }' go.mod)
 LOCALBIN ?= $(PWD)/bin
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 IMG ?= zookeeper-operator:dev

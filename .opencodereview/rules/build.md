@@ -1,6 +1,6 @@
 #### 项目通用约束（适用于本仓库所有 Go 代码）
 
-本仓库是 ZooKeeper Kubernetes Operator（Go 1.24，controller-runtime 0.22）。`docs/design/0003-quorum-safety.md` 是仲裁、成员变更、滚动和资源归属的规范性契约；改动与契约冲突时必须报告，并指出冲突的章节。
+本仓库是 ZooKeeper Kubernetes Operator（Go 1.27，controller-runtime 0.22）。`docs/design/0003-quorum-safety.md` 是仲裁、成员变更、滚动和资源归属的规范性契约；改动与契约冲突时必须报告，并指出冲突的章节。
 
 - `spec` 只读：控制器不得把默认值或规范化结果写回 `zk.Spec`。默认值由 CRD schema/admission 负责。
 - 涉及 quorum 的 Kubernetes 写操作前，必须重新读取 live 对象并校验 controller UID/所有权。

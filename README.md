@@ -10,7 +10,7 @@ API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。
 - [实现说明](docs/design/0002-implementation-notes.md)：实现中踩过的坑
 - [三节点安全契约](docs/design/0003-quorum-safety.md)：三节点验证后的行为契约
 
-代码要求 Go 1.24+。CRD 不使用 CEL，设计目标 Kubernetes 1.28+；完整回归是在 Kubernetes v1.37.1 上分别用 ZooKeeper 3.8.4 和 3.9.7 做的。
+代码要求 Go 1.27.4 或更新版本。CRD 不使用 CEL，设计目标 Kubernetes 1.28+；完整回归是在 Kubernetes v1.37.1 上分别用 ZooKeeper 3.8.4 和 3.9.7 做的。
 
 ## 功能
 
@@ -313,7 +313,7 @@ flowchart LR
 
 ### 前置条件
 
-- Go 1.24+
+- Go 1.27.4 或更新版本；`make` 和 CI 使用 `go.mod` 指定的版本
 - Docker
 - Kubernetes 1.28+
 - `kubectl`
