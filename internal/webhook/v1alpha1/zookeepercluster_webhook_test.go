@@ -202,6 +202,64 @@ func TestClientTLSAdmission(t *testing.T) {
 	}
 }
 
+func TestRejectsOperatorOwnedListenerConfig(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	for _, tt := range []struct {
+		name   string
+		mutate func(*zkv1.ZookeeperClusterSpec)
+	}{
+		{"quorum TLS", func(s *zkv1.ZookeeperClusterSpec) {
+			s.Config.Extra = map[string]string{"sslQuorum": "true"}
+		}},
+		{"admin listener address", func(s *zkv1.ZookeeperClusterSpec) {
+			s.Config.Extra = map[string]string{"admin.serverAddress": "127.0.0.1"}
+		}},
+		{"admin listener TLS", func(s *zkv1.ZookeeperClusterSpec) {
+			s.Config.Extra = map[string]string{"admin.portUnification": "true"}
+		}},
+		{"client port unification", func(s *zkv1.ZookeeperClusterSpec) {
+			s.Config.Extra = map[string]string{"client.portUnification": "true"}
+		}},
+		{"admin JVM option", func(s *zkv1.ZookeeperClusterSpec) {
+			s.JVM.ExtraOptions = []string{"-Dzookeeper.admin.portUnification=true"}
+		}},
+		{"quorum TLS JVM option", func(s *zkv1.ZookeeperClusterSpec) {
+			s.JVM.ExtraOptions = []string{"-Dzookeeper.sslQuorum=true"}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			zk := validCluster()
+			tt.mutate(&zk.Spec)
+			if _, err := validator.ValidateCreate(t.Context(), zk); !apierrors.IsInvalid(err) {
+				t.Fatalf("operator-owned listener config accepted: %v", err)
+			}
+		})
+	}
+}
+
+func TestValidateCreateAcceptsUnreservedConfig(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	for _, tt := range []struct {
+		name   string
+		mutate func(*zkv1.ZookeeperClusterSpec)
+	}{
+		{"config extra", func(s *zkv1.ZookeeperClusterSpec) {
+			s.Config.Extra = map[string]string{"maxSessionTimeout": "40000"}
+		}},
+		{"JVM option", func(s *zkv1.ZookeeperClusterSpec) {
+			s.JVM.ExtraOptions = []string{"-Dzookeeper.cnxTimeout=5"}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			zk := validCluster()
+			tt.mutate(&zk.Spec)
+			if _, err := validator.ValidateCreate(t.Context(), zk); err != nil {
+				t.Fatalf("unreserved config rejected: %v", err)
+			}
+		})
+	}
+}
+
 func TestValidateCreateIgnoresDisabledPorts(t *testing.T) {
 	zk := validCluster()
 	zk.Spec.Config.AdminServer.Enabled = boolPtr(false)

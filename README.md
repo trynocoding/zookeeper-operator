@@ -246,16 +246,16 @@ flowchart LR
 
 ### 配置
 
-- `config.extra` 不能覆盖这些键：`dataDir`、`dataLogDir`、`clientPort`、`dynamicConfigFile`、`standaloneEnabled`、`reconfigEnabled`、`admin.enableServer`、`admin.serverPort`、`metricsProvider.*`、`4lw.commands.whitelist`、`tickTime`、`initLimit`、`syncLimit`、`maxClientCnxns`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`autopurge.*`、`quorumListenOnAllIPs`、`serverCnxnFactory`、`secureClientPort`、`portUnification`、`skipACL`、`digestAuthenticationProvider.superDigest`，以及 `server.*`、`group.*`、`weight.*`。
+- `config.extra` 不能覆盖这些键：`dataDir`、`dataLogDir`、`clientPort`、`dynamicConfigFile`、`standaloneEnabled`、`reconfigEnabled`、`admin.*`、`metricsProvider.*`、`4lw.commands.whitelist`、`tickTime`、`initLimit`、`syncLimit`、`maxClientCnxns`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`autopurge.*`、`quorumListenOnAllIPs`、`serverCnxnFactory`、`secureClientPort`、`portUnification`、`sslQuorum`、`sslQuorumReloadCertFiles`、`skipACL`、`digestAuthenticationProvider.superDigest`，以及 `server.*`、`group.*`、`weight.*`、`ssl.*`。
 - `autopurge.purgeInterval` 必须是整小时，`0` 表示关闭；`6h30m` 会被拒绝。
 - AdminServer 和 metrics 不得占用已启用的客户端端口或 quorum/选举端口，也不能使用相同端口。禁用的端口不加入 headless Service 或 Pod 声明。明文模式关闭 AdminServer 时，4lw 白名单必须包含 `ruok` 和 `srvr`。
 - 4lw 只接受小写命令名，最多 32 个，每个最多 32 字符。
 - 数值字段有最小值：`tickTime`、`initLimit`、`syncLimit`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`snapRetainCount` 都 ≥1；`maxClientCnxns` 可以为 0；端口范围 1–65535。
 - `config.extra` 的 key 不能含空白、`=`、`:`、`#`、`!`、反斜杠；value 不能含换行或反斜杠。
-- `jvm.extraOptions` 最多 64 个，每个最多 1024 字符；元素里不能有空白；不能覆盖 skipACL/superDigest。
+- `jvm.extraOptions` 最多 64 个，每个最多 1024 字符；元素里不能有空白；不能覆盖 skipACL/superDigest、`admin.*`、客户端监听或 `ssl.*` 属性。
 - `scheduling.terminationGracePeriodSeconds` 最小 1，0 会被 CRD 拒绝；未设置时默认 60。
 - `logging.format: json` 是简单 pattern，不是带转义的 JSON encoder。消息里有引号或换行时，输出可能不是合法 JSON。
-- 仅支持服务器身份验证的客户端 TLS；不支持 quorum TLS、mTLS、SASL 或细粒度 ACL。客户端监听与 `ssl.*` 配置由 Operator 保留。
+- 仅支持服务器身份验证的客户端 TLS；不支持 quorum TLS、mTLS、SASL 或细粒度 ACL。客户端与 AdminServer 监听、quorum TLS 开关和 `ssl.*` 配置由 Operator 保留。
 
 ### 存储
 
@@ -496,6 +496,8 @@ kubectl -n "$NS" get zk zk -o jsonpath='{.status.operation.phase} {.status.opera
 ```
 
 恢复时 Operator 先按 `recoveryReplicas` 启动原投票成员，确认原配置可读、quorum 形成后，再调谐新的副本目标。
+
+如果原集群启用了 `clientTLS`，重建 CR 时必须保留相同的 `clientTLS` 并准备好原证书 Secret；不要给来自明文集群的数据卷启用 `clientTLS`，也不要给 TLS 数据卷去掉它。ZooKeeper 3.9 要求静态 `clientPortAddress` 与数据卷里动态配置的客户端地址一致，否则成员无法启动；Operator 也会因成员表不匹配而一直等待。
 
 `recoveryReplicas` 非零时，记录的每个 data/datalog PVC 都必须存在，并且带新 CR 的 UID 标签。任一缺失或归属不符都会硬阻塞，不会用空卷重建。恢复期间 init 容器如果发现数据卷没有可用的动态配置，也会拒绝用 seed 重新 bootstrap。
 

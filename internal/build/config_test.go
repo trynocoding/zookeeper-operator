@@ -85,6 +85,12 @@ func TestRenderZooCfgRejectsReservedExtra(t *testing.T) {
 	if _, err := RenderZooCfg(zc); err == nil {
 		t.Fatal("expected a superuser digest override to be rejected")
 	}
+	for _, key := range []string{"sslQuorum", "sslQuorumReloadCertFiles", "admin.serverAddress", "admin.portUnification"} {
+		zc.Spec.Config.Extra = map[string]string{key: "true"}
+		if _, err := RenderZooCfg(zc); err == nil {
+			t.Fatalf("expected %s to be rejected", key)
+		}
+	}
 }
 
 func TestRenderZooCfgRejectsWhitelistInjection(t *testing.T) {
@@ -95,11 +101,22 @@ func TestRenderZooCfgRejectsWhitelistInjection(t *testing.T) {
 	}
 }
 
-func TestBuildRejectsSecurityJVMOverrides(t *testing.T) {
-	zc := testCluster()
-	zc.Spec.JVM.ExtraOptions = []string{"-Dzookeeper.skipACL=yes"}
-	if _, err := Build(BuildInput{Cluster: zc, Seed: SeedMembers(zc, "cluster.local"), ClusterDomain: "cluster.local", Replicas: 3}); err == nil {
-		t.Fatal("expected operator-managed JVM properties to be rejected")
+func TestBuildRejectsOperatorOwnedJVMOverrides(t *testing.T) {
+	for _, option := range []string{
+		"-Dzookeeper.skipACL=yes",
+		"-Dzookeeper.clientPortAddress=0.0.0.0",
+		"-Dzookeeper.secureClientPortAddress=127.0.0.1",
+		"-Dzookeeper.client.portUnification=true",
+		"-Dzookeeper.admin.portUnification=true",
+		"-Dzookeeper.sslQuorum=true",
+		"-Dzookeeper.SSLQuorumReloadCertFiles=true",
+	} {
+		zc := testCluster()
+		zc.Spec.JVM.ExtraOptions = []string{option}
+		_, err := Build(BuildInput{Cluster: zc, Seed: SeedMembers(zc, "cluster.local"), ClusterDomain: "cluster.local", Replicas: 3})
+		if err == nil || !strings.Contains(err.Error(), "must not override operator-managed properties") {
+			t.Fatalf("Build with %s: got %v, want operator-managed property rejection", option, err)
+		}
 	}
 }
 

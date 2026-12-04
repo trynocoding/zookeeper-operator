@@ -36,6 +36,9 @@ cat %[1]s/tls.crt >> %[2]s/server.pem
 cp %[1]s/ca.crt %[2]s/ca.crt`, clientTLSSecretDir, clientTLSRuntimeDir)
 
 	runtime := corev1.VolumeMount{Name: clientTLSRuntime, MountPath: clientTLSRuntimeDir}
+	// The init container needs write access to generate the PEM key store; the
+	// main container only reads it. Append the writable copy first, then flip
+	// the flag for the server's mount.
 	init.VolumeMounts = append(init.VolumeMounts, runtime, corev1.VolumeMount{
 		Name: clientTLSSecretVolume, MountPath: clientTLSSecretDir, ReadOnly: true,
 	})

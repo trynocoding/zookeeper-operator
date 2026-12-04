@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
@@ -42,6 +44,7 @@ func TestClientTLSValidatesSecretAndPinsRunningCA(t *testing.T) {
 			s.Data[corev1.TLSPrivateKeyKey] = []byte("never echo secret data")
 			return s
 		}(), "", "tls.crt/tls.key"},
+		{"unsupported key algorithm", testEd25519TLSSecret(t, zk.Namespace, server), "", "RSA and ECDSA"},
 		{"different CA", valid, "different", "preserve"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,13 +81,27 @@ func testTLSSecret(t *testing.T, namespace, server string) *corev1.Secret {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return testTLSSecretForKey(t, namespace, server, key)
+}
+
+func testEd25519TLSSecret(t *testing.T, namespace, server string) *corev1.Secret {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testTLSSecretForKey(t, namespace, server, key)
+}
+
+func testTLSSecretForKey(t *testing.T, namespace, server string, key crypto.Signer) *corev1.Secret {
+	t.Helper()
 	now := time.Now()
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "test CA and server"}, DNSNames: []string{server},
 		IsCA: true, BasicConstraintsValid: true, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
 		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, key.Public(), key)
 	if err != nil {
 		t.Fatal(err)
 	}

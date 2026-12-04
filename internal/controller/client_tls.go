@@ -49,6 +49,14 @@ func (r *ClusterReconciler) clientTLS(ctx context.Context, zk *v1alpha1.Zookeepe
 	if err != nil {
 		return nil, "", fmt.Errorf("client TLS Secret %s contains a malformed leaf certificate", key)
 	}
+	// ZooKeeper's PEM keystore loads RSA, EC and DSA keys. crypto/tls also
+	// accepts Ed25519, which would pass admission and then fail pod startup.
+	switch leaf.PublicKeyAlgorithm {
+	case x509.RSA, x509.ECDSA:
+	default:
+		return nil, "", fmt.Errorf("client TLS Secret %s uses unsupported key algorithm %s; ZooKeeper supports RSA and ECDSA",
+			key, leaf.PublicKeyAlgorithm)
+	}
 	intermediates := x509.NewCertPool()
 	for _, der := range pair.Certificate[1:] {
 		cert, err := x509.ParseCertificate(der)

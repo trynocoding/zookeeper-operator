@@ -124,7 +124,7 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 		}
 		lower := strings.ToLower(key)
 		_, reserved := reservedConfigKeys[lower]
-		if reserved || clientTLSConfigKey(lower) || strings.HasPrefix(lower, "server.") ||
+		if reserved || operatorOwnedConfigKey(lower) || strings.HasPrefix(lower, "server.") ||
 			strings.HasPrefix(lower, "group.") || strings.HasPrefix(lower, "weight.") {
 			return "", fmt.Errorf("config.extra key %q is reserved by the operator", key)
 		}
@@ -147,18 +147,21 @@ func validFourLetterCommand(value string) bool {
 	return true
 }
 
-// clientTLSConfigKey matches operator-owned client listener and TLS properties.
-func clientTLSConfigKey(lower string) bool {
+// operatorOwnedConfigKey matches listener, TLS and AdminServer properties owned
+// by the operator. Overriding them in config.extra or JVM flags can break
+// probes, member observation or quorum.
+func operatorOwnedConfigKey(lower string) bool {
 	switch lower {
 	case "clientport", "clientportaddress", "secureclientport", "secureclientportaddress",
-		"servercnxnfactory", "client.portunification", "portunification":
+		"servercnxnfactory", "client.portunification", "portunification",
+		"sslquorum", "sslquorumreloadcertfiles":
 		return true
 	}
-	return strings.HasPrefix(lower, "ssl.")
+	return strings.HasPrefix(lower, "ssl.") || strings.HasPrefix(lower, "admin.")
 }
 
 // ValidateJVMOptions rejects options that would override operator-managed
-// security properties such as the superuser digest or ACL enforcement.
+// properties such as the superuser digest, ACL enforcement, listeners and TLS.
 //
 // Each element must be a single JVM argument. zkServer.sh expands the joined
 // SERVER_JVMFLAGS value unquoted, so whitespace inside an element would be
@@ -171,8 +174,8 @@ func ValidateJVMOptions(options []string) error {
 		}
 		property, _, _ := strings.Cut(strings.ToLower(option), "=")
 		if key, ok := strings.CutPrefix(property, "-dzookeeper."); ok &&
-			(key == "skipacl" || key == "digestauthenticationprovider.superdigest" || clientTLSConfigKey(key)) {
-			return fmt.Errorf("jvm.extraOptions[%d] must not override operator-managed security properties", i)
+			(key == "skipacl" || key == "digestauthenticationprovider.superdigest" || operatorOwnedConfigKey(key)) {
+			return fmt.Errorf("jvm.extraOptions[%d] must not override operator-managed properties", i)
 		}
 	}
 	return nil
