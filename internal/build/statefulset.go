@@ -327,7 +327,7 @@ func probes(c *v1alpha1.ZookeeperCluster) (*corev1.Probe, *corev1.Probe, *corev1
 
 	var ruok, srvr string
 	if c.Spec.Config.AdminServer.IsEnabled() {
-		// ZooKeeper 3.9's AdminServer always returns JSON. Parse the structured field
+		// ZooKeeper 3.8+'s AdminServer returns JSON. Parse the structured field
 		// rather than the legacy 4lw "imok"/"Mode:" text.
 		ruok = fmt.Sprintf(`curl -fsS http://127.0.0.1:%d/commands/ruok | grep -qE '"error"[[:space:]]*:[[:space:]]*null'`, adminPort)
 		srvr = fmt.Sprintf(`curl -fsS http://127.0.0.1:%d/commands/srvr | grep -qE '"server_state"[[:space:]]*:[[:space:]]*"(leader|follower|observer)"'`, adminPort)

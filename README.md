@@ -1,6 +1,6 @@
 # ZooKeeper Operator
 
-在 Kubernetes 上管理 Apache ZooKeeper 3.9.x：部署、在线扩缩容、滚动升级、停止恢复、PVC 保留。
+在 Kubernetes 上管理 Apache ZooKeeper 3.8.x / 3.9.x：部署、在线扩缩容、滚动升级、停止恢复、PVC 保留。
 
 API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。实现用 Go 和 controller-runtime。成员变更走 ZooKeeper 3.5+ 的 `reconfig`，由 Operator 里的 Go 客户端执行。容器脚本和 readiness 探针只负责启动和健康检查，不改成员表。
 
@@ -10,7 +10,7 @@ API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。
 - [实现说明](docs/design/0002-implementation-notes.md)：实现中踩过的坑
 - [三节点安全契约](docs/design/0003-quorum-safety.md)：三节点验证后的行为契约
 
-代码要求 Go 1.24+。CRD 不使用 CEL，设计目标 Kubernetes 1.28+；完整回归是在 Kubernetes v1.37.1、ZooKeeper 3.9.7 上做的。
+代码要求 Go 1.24+。CRD 不使用 CEL，设计目标 Kubernetes 1.28+；完整回归是在 Kubernetes v1.37.1 上分别用 ZooKeeper 3.8.4 和 3.9.7 做的。
 
 ## 功能
 
@@ -166,7 +166,7 @@ kubectl -n default create secret generic zk-client-tls --type=kubernetes.io/tls 
 kubectl apply -f config/samples/zk_client_tls.yaml
 ```
 
-示例设置 `spec.clientTLS.secretName`。客户端 Service 和 discovery 改用 `2282`，`ZOOKEEPER_TLS=true`；客户端仍需启用 ZooKeeper TLS 并信任 `ca.crt`。LoadBalancer 应保留 TCP 透传，让客户端与 ZooKeeper 建立 TLS。`2181` 仅绑定到 Pod 的 `127.0.0.1`，不发布到集群网络；该回环地址用于 ZooKeeper 3.9 动态成员配置。TLS 模式必须保留 AdminServer，供 Operator 观测成员状态。Quorum、选举和 AdminServer 流量不加密，不要求客户端证书（不是 mTLS）。
+示例设置 `spec.clientTLS.secretName`。客户端 Service 和 discovery 改用 `2282`，`ZOOKEEPER_TLS=true`；客户端仍需启用 ZooKeeper TLS 并信任 `ca.crt`。LoadBalancer 应保留 TCP 透传，让客户端与 ZooKeeper 建立 TLS。`2181` 仅绑定到 Pod 的 `127.0.0.1`，不发布到集群网络；该回环地址用于 ZooKeeper 3.8+ 动态成员配置。TLS 模式必须保留 AdminServer，供 Operator 观测成员状态。Quorum、选举和 AdminServer 流量不加密，不要求客户端证书（不是 mTLS）。
 
 TLS 模式在创建时确定，不能给已有明文 ensemble 原地开启。证书到期前，以相同的 `ca.crt` 创建**新名字**的不可变 Secret，再修改 `spec.clientTLS.secretName`。Operator 验证证书后按现有 quorum 门禁滚动；完成前保留旧 Secret。不要删除后重建同名 Secret，也不要在此流程中更换 CA。若在线证书已过期，Operator 不能通过 TLS 验证成员并自动滚动，请在过期前续期。
 
@@ -497,7 +497,7 @@ kubectl -n "$NS" get zk zk -o jsonpath='{.status.operation.phase} {.status.opera
 
 恢复时 Operator 先按 `recoveryReplicas` 启动原投票成员，确认原配置可读、quorum 形成后，再调谐新的副本目标。
 
-如果原集群启用了 `clientTLS`，重建 CR 时必须保留相同的 `clientTLS` 并准备好原证书 Secret；不要给来自明文集群的数据卷启用 `clientTLS`，也不要给 TLS 数据卷去掉它。ZooKeeper 3.9 要求静态 `clientPortAddress` 与数据卷里动态配置的客户端地址一致，否则成员无法启动；Operator 也会因成员表不匹配而一直等待。
+如果原集群启用了 `clientTLS`，重建 CR 时必须保留相同的 `clientTLS` 并准备好原证书 Secret；不要给来自明文集群的数据卷启用 `clientTLS`，也不要给 TLS 数据卷去掉它。ZooKeeper 3.8+ 要求静态 `clientPortAddress` 与数据卷里动态配置的客户端地址一致，否则成员无法启动；Operator 也会因成员表不匹配而一直等待。
 
 `recoveryReplicas` 非零时，记录的每个 data/datalog PVC 都必须存在，并且带新 CR 的 UID 标签。任一缺失或归属不符都会硬阻塞，不会用空卷重建。恢复期间 init 容器如果发现数据卷没有可用的动态配置，也会拒绝用 seed 重新 bootstrap。
 
@@ -616,7 +616,7 @@ go vet ./...
 go test -race ./...
 ```
 
-`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl 和 jq，使用独立 kubeconfig 创建并清理临时三节点集群。CI 会运行这套回归：默认跨节点分布、认证镜像仓库、正反向 TLS 连接、`3→5→3` 扩缩容和持续写入下的证书滚动。外部连接串通过修改 Kind 中的 Service status 验证，不需要真实云负载均衡器。
+`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl 和 jq，使用独立 kubeconfig 创建并清理临时三节点集群。默认使用 ZooKeeper 3.9.7；设置 `ZK_TAG` 可切换版本，例如 `ZK_TAG=3.8.4 make test-e2e`。CI 会运行这套回归：默认跨节点分布、认证镜像仓库、正反向 TLS 连接、`3→5→3` 扩缩容和持续写入下的证书滚动。外部连接串通过修改 Kind 中的 Service status 验证，不需要真实云负载均衡器。
 
 指定 `KUBEBUILDER_ASSETS` 可以用本地 API Server 跑 envtest，检查静态 ConfigMap 的 SSA 和 NotReady Pod 的 Eviction 判定：
 
@@ -647,7 +647,7 @@ KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -
 - `ZookeeperZnode` CRD：chroot 自助服务、每租户 discovery。
 - ServiceMonitor、PrometheusRule、Grafana dashboard。
 - PVC 在线扩容。
-- 3.8/3.9 多版本矩阵和从 pravega CR 的迁移工具。
+- 从 pravega CR 的迁移工具。
 - multi-arch、SBOM、cosign、Helm chart、OLM bundle。
 
 ## License

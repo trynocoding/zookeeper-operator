@@ -108,7 +108,7 @@ init 容器因此要检查**静态配置实际指向的那个动态文件**（�
 
 ## 6. AdminServer 返回的是 JSON
 
-ZooKeeper 3.9 的 `/commands/srvr` 默认返回：
+ZooKeeper 3.8/3.9 的 `/commands/srvr` 默认返回：
 
 ```json
 {
@@ -124,7 +124,7 @@ ZooKeeper 3.9 的 `/commands/srvr` 默认返回：
 - operator 的 Ensemble 客户端解析 `server_stats.server_state`；
 - 如果用户关闭 AdminServer，客户端回退到 4lw `srvr`（要求白名单保留 `srvr`）。
 
-`/commands/ruok` 在 3.9 也返回 JSON（`{"error": null}`），liveness 探针据此判断。
+`/commands/ruok` 在 3.8/3.9 也返回 JSON（`{"error": null}`），liveness 探针据此判断。
 
 ---
 

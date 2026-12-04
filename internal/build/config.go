@@ -69,7 +69,7 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 	}
 	line("clientPort", v1alpha1.DefaultClientPort)
 	if c.Spec.ClientTLS != nil {
-		// ZooKeeper 3.9 requires a client address in incremental reconfig
+		// ZooKeeper 3.8+ requires a client address in incremental reconfig
 		// entries. Keep that plaintext listener on loopback, never in a Service.
 		line("clientPortAddress", loopbackClientHost)
 		line("secureClientPort", v1alpha1.SecureClientPort)
