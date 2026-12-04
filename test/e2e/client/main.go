@@ -3,14 +3,19 @@
 package main
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/go-zookeeper/zk"
@@ -22,8 +27,24 @@ func main() {
 	endpoint := flag.String("endpoint", "", "ZooKeeper host:port")
 	caFile := flag.String("ca", "", "PEM CA bundle for a TLS connection")
 	serverName := flag.String("name", "", "TLS server identity, if different from the endpoint host")
-	mode := flag.String("mode", "check", "init, check, write or reject")
+	mode := flag.String("mode", "check", "session, init, check, write, reject, peer, http or tcp-closed")
 	flag.Parse()
+
+	switch *mode {
+	case "http":
+		getHTTP(*endpoint)
+		return
+	case "tcp-closed":
+		conn, err := net.DialTimeout("tcp", *endpoint, 2*time.Second)
+		if err == nil {
+			conn.Close()
+			log.Fatal("unexpectedly connected")
+		}
+		if !errors.Is(err, syscall.ECONNREFUSED) {
+			log.Fatalf("expected connection refused, got %v", err)
+		}
+		return
+	}
 
 	dial := net.DialTimeout
 	if *caFile != "" {
@@ -39,6 +60,18 @@ func main() {
 		dial = func(network, address string, timeout time.Duration) (net.Conn, error) {
 			return tls.DialWithDialer(&net.Dialer{Timeout: timeout}, network, address, config)
 		}
+	}
+	if *mode == "peer" {
+		if *caFile == "" {
+			log.Fatal("peer mode requires a CA bundle")
+		}
+		conn, err := dial("tcp", *endpoint, 5*time.Second)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer conn.Close()
+		fmt.Printf("%x\n", sha256.Sum256(conn.(*tls.Conn).ConnectionState().PeerCertificates[0].Raw))
+		return
 	}
 	conn, events, err := zk.Connect([]string{*endpoint}, 5*time.Second, zk.WithDialer(dial), zk.WithLogInfo(false))
 	if err != nil {
@@ -63,6 +96,8 @@ func main() {
 	}
 
 	switch *mode {
+	case "session":
+		return
 	case "reject":
 		log.Fatal("unexpectedly established a ZooKeeper session")
 	case "init":
@@ -82,6 +117,21 @@ func main() {
 		writeWhileAvailable(conn)
 	default:
 		log.Fatalf("unknown mode %q", *mode)
+	}
+}
+
+func getHTTP(url string) {
+	client := &http.Client{Timeout: 5 * time.Second}
+	response, err := client.Get(url)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		log.Fatal(response.Status)
+	}
+	if _, err := io.Copy(os.Stdout, response.Body); err != nil {
+		log.Fatal(err)
 	}
 }
 

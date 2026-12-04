@@ -616,7 +616,16 @@ go vet ./...
 go test -race ./...
 ```
 
-`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL、curl 和 jq，使用独立 kubeconfig 创建并清理临时三节点集群。默认使用 ZooKeeper 3.9.7；设置 `ZK_TAG` 可切换版本，例如 `ZK_TAG=3.8.4 make test-e2e`。CI 会运行这套回归：默认跨节点分布、认证镜像仓库、正反向 TLS 连接、`3→5→3` 扩缩容和持续写入下的证书滚动。外部连接串通过修改 Kind 中的 Service status 验证，不需要真实云负载均衡器。
+`make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL 和 curl。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再运行 [`test/e2e/`](test/e2e/) 下的 Ginkgo/Gomega 套件。CI 默认运行完整套件；`make test` 不启动 kind。
+
+```bash
+make test-e2e                         # 全部示例 + 认证镜像仓库回归
+E2E_LABEL_FILTER=smoke make test-e2e   # 安装、私有仓库、LB 发现、TLS/扩缩容/轮换
+E2E_LABEL_FILTER=zk_stopped make test-e2e  # 只跑停机恢复示例
+ZK_TAG=3.8.4 make test-e2e             # 默认 ZooKeeper 3.9.7；只覆盖示例的镜像 tag
+```
+
+套件直接读取 [`config/samples/`](config/samples/) 的 YAML，每份示例都有一个场景。共享 kind 集群，但场景串行运行；每个场景结束后清理自己的 CR 和测试 PVC。状态断言之外，TLS、扩缩容、滚动更新和停机恢复还会从独立客户端 Pod 验证实际行为。LoadBalancer 场景模拟云控制器写入 Service status，不验证真实云负载均衡流量。
 
 指定 `KUBEBUILDER_ASSETS` 可以用本地 API Server 跑 envtest，检查静态 ConfigMap 的 SSA 和 NotReady Pod 的 Eviction 判定：
 
