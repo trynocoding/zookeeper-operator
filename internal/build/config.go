@@ -43,6 +43,7 @@ var reservedConfigKeys = map[string]struct{}{
 	"secureclientport":              {},
 	"portunification":               {},
 	"skipacl":                       {},
+
 	"digestauthenticationprovider.superdigest": {},
 }
 
