@@ -53,6 +53,8 @@ var _ = Describe("Sample configurations", Serial, func() {
 	sampleSpec("zk_observability.yaml", "serves admin and metrics on custom ports and emits JSON log records", func(ctx SpecContext, cr *unstructured.Unstructured) {
 		name := create(ctx, cr)
 		waitMembers(ctx, name, 3)
+		admin := get(Default, ctx, name+"-admin", &corev1.Service{})
+		Expect(admin.Annotations).To(HaveKeyWithValue("example.com/owner", "data-platform"))
 		for _, target := range []struct {
 			service, path, token string
 			port                 int32

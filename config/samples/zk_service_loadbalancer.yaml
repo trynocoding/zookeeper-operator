@@ -6,7 +6,8 @@
 #   - AdminServer Service 只能是 ClusterIP，不能通过 CR 改类型。
 #   - 云厂商的负载均衡器需要能处理 ZooKeeper 的长连接。空闲超时太短会导致会话断开，
 #     健康检查也不要只做 TCP 端口探测。
-#   - external-dns 注解只是示例，集群里没装 external-dns 时会被忽略。
+#   - external-dns 注解只是示例；已有 external-dns 时请删除或改成自己的域名。
+#   - 分配地址后可核对 status.endpoints.external 和 discovery，步骤见本目录 README。
 apiVersion: zookeeper.operator.io/v1alpha1
 kind: ZookeeperCluster
 metadata:

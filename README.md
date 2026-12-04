@@ -157,16 +157,16 @@ ZooKeeper 的 Prometheus provider 可以打开，默认 7000。Operator 自己�
 
 #### 为客户端启用 TLS
 
-创建集群前，在同一命名空间准备证书和未加密的私钥。`tls.crt` 应为 PEM，叶证书在前，后接中间证书；`ca.crt` 是 PEM 信任链。证书 SAN 必须包含内部客户端 Service 的完整域名（示例为 `zk-client.default.svc.cluster.local`）。如客户端使用 `ZOOKEEPER_HOSTS` 或外部连接串，也要为其访问的每个 hostname/IP 提供对应的 SAN。
+创建集群前，在同一命名空间准备证书和未加密的私钥。`tls.crt` 应为 PEM，叶证书在前，后接中间证书；`ca.crt` 是 PEM 信任链。证书 SAN 必须包含内部客户端 Service 的完整域名（示例为 `zk-tls-client.default.svc.cluster.local`）。如客户端使用 `ZOOKEEPER_HOSTS` 或外部连接串，也要为其访问的每个 hostname/IP 提供对应的 SAN。
 
 ```bash
-kubectl -n default create secret generic zk-client-tls --type=kubernetes.io/tls \
+kubectl -n default create secret generic zk-tls-server --type=kubernetes.io/tls \
   --from-file=tls.crt=server.crt --from-file=tls.key=server.key --from-file=ca.crt=ca.crt \
   --dry-run=client -o json | jq '.immutable = true' | kubectl create -f -
 kubectl apply -f config/samples/zk_client_tls.yaml
 ```
 
-示例设置 `spec.clientTLS.secretName`。客户端 Service 和 discovery 改用 `2282`，`ZOOKEEPER_TLS=true`；客户端仍需启用 ZooKeeper TLS 并信任 `ca.crt`。LoadBalancer 应保留 TCP 透传，让客户端与 ZooKeeper 建立 TLS。`2181` 仅绑定到 Pod 的 `127.0.0.1`，不发布到集群网络；该回环地址用于 ZooKeeper 3.8+ 动态成员配置。TLS 模式必须保留 AdminServer，供 Operator 观测成员状态。Quorum、选举和 AdminServer 流量不加密，不要求客户端证书（不是 mTLS）。
+示例创建独立集群 `zk-tls`，不会修改快速开始中的 `zk`。要生成测试证书、验证连接或演示续期，见[客户端 TLS 示例](config/samples/README.md#客户端-tls-和证书续期)。客户端 Service 和 discovery 改用 `2282`，`ZOOKEEPER_TLS=true`；客户端仍需启用 ZooKeeper TLS 并信任 `ca.crt`。LoadBalancer 应保留 TCP 透传，让客户端与 ZooKeeper 建立 TLS。`2181` 仅绑定到 Pod 的 `127.0.0.1`，不发布到集群网络；该回环地址用于 ZooKeeper 3.8+ 动态成员配置。TLS 模式必须保留 AdminServer，供 Operator 观测成员状态。Quorum、选举和 AdminServer 流量不加密，不要求客户端证书（不是 mTLS）。
 
 TLS 模式在创建时确定，不能给已有明文 ensemble 原地开启。证书到期前，以相同的 `ca.crt` 创建**新名字**的不可变 Secret，再修改 `spec.clientTLS.secretName`。Operator 验证证书后按现有 quorum 门禁滚动；完成前保留旧 Secret。不要删除后重建同名 Secret，也不要在此流程中更换 CA。若在线证书已过期，Operator 不能通过 TLS 验证成员并自动滚动，请在过期前续期。
 
@@ -407,7 +407,7 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 
 ## 示例
 
-`config/samples/` 里每个文件对应一个场景，说明见 [`config/samples/README.md`](config/samples/README.md)。按文件单独应用；不要直接 `kubectl apply -f config/samples/`，那会把所有示例集群一起创建出来。
+`config/samples/` 里每个文件对应一个场景。完整操作步骤和预期结果见[示例指南](config/samples/README.md)。按文件单独应用；不要直接 `kubectl apply -f config/samples/`，部分示例需要先准备 Secret 或可用的 StorageClass。
 
 | 文件 | 场景 |
 |---|---|
@@ -421,7 +421,10 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 | `zk_admin_disabled.yaml` | 关闭 AdminServer，走 4lw |
 | `zk_observability.yaml` | 自定义端口、JSON 日志、抓取注解 |
 | `zk_discovery_metrics_disabled.yaml` | 关闭 discovery 和内置 metrics |
-| `zk_service_loadbalancer.yaml` | 客户端 LoadBalancer |
+| `zk_service_loadbalancer.yaml` | 客户端 LoadBalancer 和外部发现 |
+| `zk_service_nodeport.yaml` | 客户端 NodePort |
+| `zk_client_tls.yaml` | 客户端 TLS 和证书续期 |
+| `zk_private_registry.yaml` | 私有仓库拉取镜像 |
 | `zk_zone_scheduling.yaml` | 多可用区调度 |
 | `zk_config_tuning.yaml` | ZooKeeper 参数调优 |
 | `zk_storage_delete.yaml` | 删除 CR 时清理 PVC |
@@ -619,13 +622,13 @@ go test -race ./...
 `make test-e2e` 在 Linux 上需要 Docker、kind、kubectl、OpenSSL 和 curl。脚本用独立 kubeconfig 部署到临时三节点 kind 集群，再运行 [`test/e2e/`](test/e2e/) 下的 Ginkgo/Gomega 套件。CI 默认运行完整套件；`make test` 不启动 kind。
 
 ```bash
-make test-e2e                         # 全部示例 + 认证镜像仓库回归
+make test-e2e                         # 全部示例（含认证镜像仓库）
 E2E_LABEL_FILTER=smoke make test-e2e   # 安装、私有仓库、LB 发现、TLS/扩缩容/轮换
 E2E_LABEL_FILTER=zk_stopped make test-e2e  # 只跑停机恢复示例
 ZK_TAG=3.8.4 make test-e2e             # 默认 ZooKeeper 3.9.7；只覆盖示例的镜像 tag
 ```
 
-套件直接读取 [`config/samples/`](config/samples/) 的 YAML，每份示例都有一个场景。共享 kind 集群，但场景串行运行；每个场景结束后清理自己的 CR 和测试 PVC。状态断言之外，TLS、扩缩容、滚动更新和停机恢复还会从独立客户端 Pod 验证实际行为。LoadBalancer 场景模拟云控制器写入 Service status，不验证真实云负载均衡流量。
+套件直接读取 [`config/samples/`](config/samples/) 的 YAML，每份示例都有一个场景。共享 kind 集群，但场景串行运行；每个场景结束后清理自己的 CR 和测试 PVC。状态断言之外，NodePort、TLS、扩缩容、滚动更新和停机恢复还会从独立客户端 Pod 验证实际行为。LoadBalancer 场景模拟云控制器写入 Service status，不验证真实云负载均衡流量。
 
 指定 `KUBEBUILDER_ASSETS` 可以用本地 API Server 跑 envtest，检查静态 ConfigMap 的 SSA 和 NotReady Pod 的 Eviction 判定：
 

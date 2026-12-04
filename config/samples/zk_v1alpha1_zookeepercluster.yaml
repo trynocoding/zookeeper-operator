@@ -1,6 +1,6 @@
 # 场景：3 节点最小可用集群。
-# 数据卷使用 local-path，适合 kind / k3s / 单机测试环境。
-# 生产环境请参考 zk_production.yaml。
+# 数据卷指定 local-path；没有这个 StorageClass 时，应用前换成实际类名。
+# 在线扩缩容和自动滚动的操作步骤见本目录 README。
 apiVersion: zookeeper.operator.io/v1alpha1
 kind: ZookeeperCluster
 metadata:

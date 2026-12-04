@@ -91,7 +91,8 @@ FROM $zk_image
 LABEL io.zookeeper-operator.e2e.registry=true
 DOCKERFILE
 docker --config "$work/docker" push "$mirror" --platform "$platform"
-kubectl create secret docker-registry zk-e2e-registry --docker-server="$registry:5000" \
+# Use the pull Secret referenced by zk_private_registry.yaml as written.
+kubectl create secret docker-registry zk-regcred --docker-server="$registry:5000" \
     --docker-username=test-user --docker-password="$registry_password"
 
 # Select one platform explicitly: image indexes can have extra entries or attestations.

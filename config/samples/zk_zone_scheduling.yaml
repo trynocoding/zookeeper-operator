@@ -53,6 +53,8 @@ spec:
           matchLabels:
             app.kubernetes.io/name: zookeeper
             app.kubernetes.io/instance: zk-zoned
+    # 如已创建自定义 PriorityClass，可取消注释并填写实际名称。
+    # priorityClassName: zookeeper-priority
     terminationGracePeriodSeconds: 120
 
   storage:

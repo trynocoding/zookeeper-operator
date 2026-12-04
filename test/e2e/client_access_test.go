@@ -27,15 +27,10 @@ import (
 )
 
 var _ = Describe("Client access", Serial, func() {
-	It("uses registry credentials and spreads default replicas across three nodes", Label("smoke"), SpecTimeout(6*time.Minute), func(ctx SpecContext) {
-		cr := readSample("zk_v1alpha1_zookeepercluster.yaml")
-		cr.SetName("zk-registry-smoke")
-		unstructured.RemoveNestedField(cr.Object, "spec", "replicas")
-		unstructured.RemoveNestedField(cr.Object, "spec", "scheduling")
+	sampleSpec("zk_private_registry.yaml", "pulls both images with registry credentials and spreads default replicas across three nodes", func(ctx SpecContext, cr *unstructured.Unstructured) {
 		repo := os.Getenv("ZK_E2E_REGISTRY")
 		Expect(repo).NotTo(BeEmpty())
-		Expect(unstructured.SetNestedMap(cr.Object, map[string]any{"repository": repo, "tag": zkTag, "pullPolicy": "Always"}, "spec", "image")).To(Succeed())
-		Expect(unstructured.SetNestedSlice(cr.Object, []any{map[string]any{"name": "zk-e2e-registry"}}, "spec", "imagePullSecrets")).To(Succeed())
+		Expect(unstructured.SetNestedField(cr.Object, repo, "spec", "image", "repository")).To(Succeed())
 		name := create(ctx, cr)
 		waitMembers(ctx, name, 3)
 		plainRoundTrip(ctx, name)
@@ -43,11 +38,32 @@ var _ = Describe("Client access", Serial, func() {
 		for _, pod := range pods(Default, ctx, name) {
 			Expect(pod.Spec.NodeName).NotTo(BeEmpty())
 			nodes[pod.Spec.NodeName] = struct{}{}
-			Expect(pod.Spec.ImagePullSecrets).To(Equal([]corev1.LocalObjectReference{{Name: "zk-e2e-registry"}}))
-			Expect(pod.Spec.Containers[0].Image).To(Equal(repo + ":" + zkTag))
-			Expect(pod.Spec.Containers[0].ImagePullPolicy).To(Equal(corev1.PullAlways))
+			Expect(pod.Spec.ImagePullSecrets).To(Equal([]corev1.LocalObjectReference{{Name: "zk-regcred"}}))
+			image := And(HaveField("Image", repo+":"+zkTag), HaveField("ImagePullPolicy", corev1.PullAlways))
+			Expect(pod.Spec.InitContainers).To(ContainElement(And(HaveField("Name", "init-config"), image)))
+			Expect(pod.Spec.Containers).To(ContainElement(And(HaveField("Name", "zookeeper"), image)))
 		}
 		Expect(nodes).To(HaveLen(3))
+	}, Label("smoke"))
+
+	sampleSpec("zk_service_nodeport.yaml", "serves client traffic on the allocated NodePort without advertising it in discovery", func(ctx SpecContext, cr *unstructured.Unstructured) {
+		name := create(ctx, cr)
+		waitMembers(ctx, name, 3)
+		service := get(Default, ctx, name+"-client", &corev1.Service{})
+		Expect(service.Spec.Type).To(Equal(corev1.ServiceTypeNodePort))
+		Expect(service.Spec.Ports).To(ConsistOf(And(HaveField("Name", "client"), HaveField("Port", int32(2181)))))
+		port := service.Spec.Ports[0].NodePort
+		Expect(port).To(BeNumerically(">", 0))
+
+		By("reading and writing through the client Pod's node address and allocated port")
+		nodeIP := get(Default, ctx, clientPod, &corev1.Pod{}).Status.HostIP
+		Expect(nodeIP).NotTo(BeEmpty())
+		plainRoundTripAt(ctx, net.JoinHostPort(nodeIP, strconv.Itoa(int(port))))
+
+		Expect(get(Default, ctx, name, &zkapi.ZookeeperCluster{}).Status.Endpoints.External).To(BeEmpty())
+		Expect(discovery(Default, ctx, name)).To(And(
+			HaveKeyWithValue("ZOOKEEPER", name+"-client"+clusterDNS+":2181"), Not(HaveKey("ZOOKEEPER_EXTERNAL")),
+		))
 	})
 
 	sampleSpec("zk_service_loadbalancer.yaml", "publishes and clears external addresses without exposing AdminServer", func(ctx SpecContext, cr *unstructured.Unstructured) {

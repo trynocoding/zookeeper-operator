@@ -1,5 +1,5 @@
 # 场景：自定义 AdminServer / metrics 端口，开启 JSON 日志和 Prometheus 抓取注解。
-# 覆盖：adminServer.port、metrics.port、observability.logging、podMetadata.annotations。
+# 覆盖：adminServer.port、metrics.port、observability.logging、Pod 和 Admin Service 注解。
 #
 # 注意：
 #   - 端口不能是 2181、2888、3888，AdminServer 和 metrics 也不能同端口。
@@ -41,6 +41,11 @@ spec:
       prometheus.io/scrape: "true"
       prometheus.io/port: "7001"
       prometheus.io/path: /metrics
+
+  services:
+    admin:
+      annotations:
+        example.com/owner: data-platform
 
   storage:
     data:

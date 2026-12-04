@@ -1,13 +1,21 @@
-# Create the immutable zk-client-tls Secret before applying this example.
-# The certificate needs a SAN for zk-client.default.svc.cluster.local.
+# 应用前创建不可变 Secret zk-tls-server，步骤见本目录 README。
+# 默认环境的证书 SAN 为 zk-tls-client.default.svc.cluster.local。
 apiVersion: zookeeper.operator.io/v1alpha1
 kind: ZookeeperCluster
 metadata:
-  name: zk
+  name: zk-tls
   namespace: default
 spec:
   clientTLS:
-    secretName: zk-client-tls
+    secretName: zk-tls-server
   storage:
     data:
+      # 使用集群默认 StorageClass。
       size: 1Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

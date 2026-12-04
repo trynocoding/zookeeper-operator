@@ -239,7 +239,11 @@ func probe(ctx context.Context, endpoint string, args ...string) (string, error)
 
 func plainRoundTrip(ctx context.Context, name string) {
 	GinkgoHelper()
-	endpoint := name + "-client" + clusterDNS + ":2181"
+	plainRoundTripAt(ctx, name+"-client"+clusterDNS+":2181")
+}
+
+func plainRoundTripAt(ctx context.Context, endpoint string) {
+	GinkgoHelper()
 	Eventually(ctx, func(ctx context.Context) error {
 		_, err := probe(ctx, endpoint, "-mode", "session")
 		return err

@@ -1,0 +1,25 @@
+# 场景：从私有仓库拉取 ZooKeeper 镜像，主容器和 init 容器共用凭据。
+# 应用前替换镜像地址，在同一命名空间创建拉取 Secret。步骤见本目录 README。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-private-registry
+  namespace: default
+spec:
+  image:
+    repository: registry.example.com/platform/zookeeper
+    tag: "3.9.7"
+    pullPolicy: Always
+  imagePullSecrets:
+    - name: zk-regcred
+  storage:
+    data:
+      # 使用集群默认 StorageClass。
+      size: 1Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
