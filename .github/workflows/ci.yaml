@@ -21,7 +21,10 @@ jobs:
 
   kind:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 50
+    concurrency:
+      group: ${{ github.workflow }}-kind-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -35,5 +38,5 @@ jobs:
           chmod +x "$HOME/.local/bin/kubectl"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Fresh install and ZooKeeper E2E
+      - name: Fresh install and Ginkgo E2E (all samples)
         run: make test-e2e
