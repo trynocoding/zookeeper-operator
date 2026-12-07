@@ -1,0 +1,25 @@
+# The operator watches a single, existing workload namespace. Keep this
+# distinct from the release namespace, which holds its signing credentials.
+watchNamespace: default
+clusterDomain: cluster.local
+replicaCount: 1
+image:
+  repository: zookeeper-operator
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+resources:
+  requests: {cpu: 100m, memory: 128Mi}
+  limits: {cpu: "1", memory: 256Mi}
+webhook:
+  certificates:
+    # New certificates only; Helm upgrades do not change existing expiry dates.
+    caValidityDays: 36500
+    servingValidityDays: 3650
+  renewal:
+    renewBeforeDays: 90
+    schedule: "17 3 * * *"
+    suspend: false
+  jobResources:
+    requests: {cpu: 25m, memory: 32Mi}
+    limits: {cpu: 200m, memory: 96Mi}

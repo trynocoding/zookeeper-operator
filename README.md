@@ -311,13 +311,26 @@ flowchart LR
 
 ## 快速开始
 
-### 前置条件
+### Helm 安装
+
+Chart 位于 [`charts/zookeeper-operator`](charts/zookeeper-operator)。使用 Helm CLI 3.19 和 Kubernetes 1.34+。先准备 Operator 镜像；安装者需要创建 CRD、准入配置和 RBAC 的权限。Chart 默认监控已有的 `default` 命名空间，Operator 本身必须装在另一个命名空间。
+
+```bash
+helm upgrade --install zookeeper-operator ./charts/zookeeper-operator \
+  --namespace zookeeper-operator-system --create-namespace --atomic --timeout 5m \
+  --set image.repository=YOUR_REGISTRY/zookeeper-operator --set-string image.tag=YOUR_TAG
+
+kubectl create --dry-run=server -f config/samples/zk_v1alpha1_zookeepercluster.yaml
+```
+
+私有仓库凭据应提前创建在 Operator 命名空间，并传入 `--set 'imagePullSecrets[0].name=registry-credentials'`；安装 Job、续签 Job 与 Operator 共用该配置。集群只安装一个 release。不要把 `ZookeeperCluster` 作为同一 Chart 的安装资源；在 Operator 就绪且准入探测通过后，再单独创建实例。
+
+### 本地开发前置条件（Kustomize）
 
 - Go 1.27.4 或更新版本；`make` 和 CI 使用 `go.mod` 指定的版本
 - Docker
 - Kubernetes 1.28+
 - `kubectl`
-- `openssl`（生成 webhook 自签证书）
 
 ### 构建和部署
 
@@ -431,21 +444,15 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 
 ## 准入 webhook
 
-首次 `make deploy` 创建自签 CA 和服务端证书，并把 CA bundle 注入 `zookeeper-operator-validating-webhook-configuration`。运行中的 Operator 只挂载 `zookeeper-operator-system/zookeeper-operator-webhook-cert`；签发私钥另存于 `zookeeper-operator-webhook-cert-ca`，不要把它挂进 Pod。重新部署复用已有 Secret，不轮换 CA，也不会替换不同的非空 `caBundle`。不依赖 cert-manager。
+Helm 安装默认创建 **36,500 天**的自签 CA 和 **3,650 天**的服务端证书，不依赖 cert-manager。CronJob 默认每天检查，服务端证书剩余不超过 90 天时在原 CA 下续签；Operator 热加载，不需要重启。CA 私钥单独保存在签发 Secret 中，不挂载到 Operator。`failurePolicy: Fail`：如果证书或 Webhook 服务不可用，CR 写入会被拒绝。
 
-服务端证书有效期为一年，首次安装后可用 `make webhook-certs` 在**原 CA** 下续期。新旧叶证书共用信任根，controller-runtime 自动加载新证书；用合法示例的 `--dry-run=server` 确认可用，并监控到期时间。
+可用 `webhook.certificates.caValidityDays`、`webhook.certificates.servingValidityDays`、`webhook.renewal.renewBeforeDays` 和 `webhook.renewal.schedule` 调整策略。前两个参数只影响**以后签发**的证书；修改 Helm values 不会换根，也不会缩短或延长正在使用的证书。续签窗口从新任务的下一次检查起生效。详见[策略示例及生效规则](docs/design/0004-webhook-certificates.md#修改证书策略不会重写已签发的证书)。
 
-续签需要服务端证书 Secret 和原 CA 的签发 Secret，两者缺一都会拒绝续签。若 Secret 误删，优先从备份恢复。CA 到期或必须更换时，先在 `caBundle` 中同时信任新旧 CA，再替换服务端证书；确认所有 webhook 实例加载了新证书、合法请求通过后，再移除旧 CA。不要用 `make webhook-ca` 或 `make deploy` 替换信任包。
+升级使用 `--atomic`，回滚使用 `helm rollback <release> <revision> --wait`。禁止 `--force`、`--take-ownership`、`--no-hooks`，不要用 `helm template | kubectl apply` 替代安装。卸载时删除 Webhook 配置但保留 CRD 和证书 Secret；确认不再使用才手动清理 Secret。不要直接删 CRD，否则会同时删除 `ZookeeperCluster` 实例。
 
-排查：
+开发用 `make deploy` 复用同一证书工具，但没有 CronJob；可用 `make webhook-certs` 手动续签，用 `make webhook-ca` 补上空的 `caBundle`。不要在同一集群混用 Helm 和 `make deploy`。
 
-```bash
-kubectl -n zookeeper-operator-system get endpoints zookeeper-operator-webhook-service
-kubectl -n zookeeper-operator-system logs deploy/zookeeper-operator | grep -i webhook
-kubectl get validatingwebhookconfiguration zookeeper-operator-validating-webhook-configuration -o yaml | grep caBundle
-```
-
-`failurePolicy: Fail`。证书、Service 或 Operator 不可用时，CR 写入会被拒绝，不会绕过校验。webhook 监听 9443，证书目录是 `/tmp/k8s-webhook-server/serving-certs`。
+到期告警、备份恢复和双 CA 切换见 [Webhook 证书运维手册](docs/design/0004-webhook-certificates.md#运维手册)。
 
 ## 数据保留与恢复
 

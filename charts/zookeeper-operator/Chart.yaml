@@ -1,0 +1,7 @@
+apiVersion: v2
+name: zookeeper-operator
+description: ZooKeeper Operator with built-in webhook certificate management
+type: application
+version: 0.1.0
+appVersion: dev
+kubeVersion: ">=1.34.0-0"

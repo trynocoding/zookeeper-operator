@@ -19,6 +19,7 @@ vet:
 .PHONY: build
 build: fmt vet
 	go build -o bin/manager ./cmd
+	go build -o bin/certtool ./cmd/certtool
 
 .PHONY: test
 test:
@@ -27,6 +28,15 @@ test:
 .PHONY: test-e2e
 test-e2e:
 	bash hack/test-e2e.sh
+
+.PHONY: test-helm
+test-helm:
+	helm lint --namespace zookeeper-operator-system charts/zookeeper-operator
+	ZK_TEST_HELM=1 go test ./test/chart
+
+.PHONY: test-e2e-helm
+test-e2e-helm:
+	bash hack/test-e2e-helm.sh
 
 .PHONY: controller-gen
 controller-gen:
@@ -42,6 +52,17 @@ manifests: controller-gen
 	$(CONTROLLER_GEN) crd paths=./api/... output:crd:artifacts:config=config/crd/bases
 	$(CONTROLLER_GEN) rbac:roleName=zookeeper-operator-manager paths=./internal/controller/... output:rbac:artifacts:config=config/rbac
 	$(CONTROLLER_GEN) webhook paths=./internal/webhook/... output:webhook:artifacts:config=config/webhook
+	$(MAKE) chart-sync
+
+.PHONY: chart-sync
+chart-sync:
+	test -d config/crd/bases
+	rm -rf charts/zookeeper-operator/crds
+	mkdir -p charts/zookeeper-operator/crds
+	shopt -s nullglob; crds=(config/crd/bases/*.yaml); \
+		if (( $${#crds[@]} )); then cp "$${crds[@]}" charts/zookeeper-operator/crds/; fi
+	cp config/webhook/manifests.yaml charts/zookeeper-operator/generated/webhook.yaml
+	cp config/rbac/role.yaml charts/zookeeper-operator/generated/manager-role.yaml
 
 .PHONY: docker-build
 docker-build:
@@ -49,17 +70,18 @@ docker-build:
 
 .PHONY: webhook-certs
 webhook-certs:
-	./hack/webhook-certs.sh --renew
+	go run ./cmd/certtool renew --force
 
 .PHONY: webhook-ca
 webhook-ca:
-	./hack/webhook-certs.sh --ca-only
+	go run ./cmd/certtool inject-ca
 
 .PHONY: deploy
 deploy:
-	./hack/webhook-certs.sh --ensure
+	kubectl create namespace zookeeper-operator-system --dry-run=client -o yaml | kubectl apply -f -
+	go run ./cmd/certtool bootstrap
 	kubectl apply -k config/default
-	./hack/webhook-certs.sh --ca-only
+	go run ./cmd/certtool inject-ca
 	kubectl -n zookeeper-operator-system rollout status deployment/zookeeper-operator --timeout=180s
 
 .PHONY: undeploy

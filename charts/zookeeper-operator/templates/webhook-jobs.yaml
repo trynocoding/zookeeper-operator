@@ -1,0 +1,110 @@
+{{- include "zk.validateCertificatePolicy" . -}}
+{{- range $task := list "bootstrap" "inject" "renew" }}
+{{- $name := printf "%s-%s" (include "zk.name" $) $task }}
+{{- $bootstrap := eq $task "bootstrap" }}
+{{- $inject := eq $task "inject" }}
+{{- $meta := dict "name" $name "namespace" $.Release.Namespace "labels" (include "zk.labels" $ | fromYaml) }}
+{{- if $bootstrap }}
+{{- $_ := set $meta "annotations" (include "zk.bootstrapRBAC" $ | fromYaml) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  {{- toYaml $meta | nindent 2 }}
+---
+{{- if not $inject }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  {{- toYaml $meta | nindent 2 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ include "zk.signing" $ }}, {{ include "zk.serving" $ }}]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [{{ include "zk.serving" $ }}]
+    verbs: [update]
+  {{- if $bootstrap }}
+  # Kubernetes cannot scope a create request by resourceNames.
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  {{- toYaml $meta | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+---
+{{- end }}
+{{- $clusterMeta := omit $meta "namespace" }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  {{- toYaml $clusterMeta | nindent 2 }}
+rules:
+  - apiGroups: [admissionregistration.k8s.io]
+    resources: [validatingwebhookconfigurations]
+    resourceNames: [{{ include "zk.config" $ }}]
+    verbs: {{ if $inject }}[get, patch]{{ else }}[get]{{ end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  {{- toYaml $clusterMeta | nindent 2 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+---
+{{- if eq $task "renew" }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  {{- toYaml $meta | nindent 2 }}
+spec:
+  schedule: {{ $.Values.webhook.renewal.schedule | quote }}
+  timeZone: Etc/UTC
+  suspend: {{ $.Values.webhook.renewal.suspend }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 43200
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      activeDeadlineSeconds: 120
+      backoffLimit: 2
+      template:
+        {{- include "zk.certPod" (dict "root" $ "component" $task "mode" "renew") | nindent 8 }}
+{{- else }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  {{- omit $meta "annotations" | toYaml | nindent 2 }}
+  annotations:
+    helm.sh/hook: {{ if $bootstrap }}pre-install,pre-upgrade{{ else }}post-install,post-upgrade,post-rollback{{ end }}
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  activeDeadlineSeconds: 180
+  backoffLimit: 2
+  ttlSecondsAfterFinished: 3600
+  template:
+    {{- include "zk.certPod" (dict "root" $ "component" $task "mode" (ternary "bootstrap" "inject-ca" $bootstrap)) | nindent 4 }}
+{{- end }}
+---
+{{- end }}

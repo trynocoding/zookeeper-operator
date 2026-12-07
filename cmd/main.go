@@ -48,6 +48,7 @@ func main() {
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 
+	registerWebhookCertificateMetrics(webhookCertDir)
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
 	logger := ctrl.Log.WithName("setup")
 	logger.Info("starting zookeeper-operator", "version", version.Version, "gitSHA", version.GitSHA, "buildDate", version.BuildDate)

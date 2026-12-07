@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["webhook"],
+  "properties": {
+    "webhook": {
+      "type": "object",
+      "required": ["certificates", "renewal"],
+      "properties": {
+        "certificates": {
+          "type": "object",
+          "required": ["caValidityDays", "servingValidityDays"],
+          "properties": {
+            "caValidityDays": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "servingValidityDays": {"type": "integer", "minimum": 1, "maximum": 100000}
+          }
+        },
+        "renewal": {
+          "type": "object",
+          "required": ["renewBeforeDays"],
+          "properties": {
+            "renewBeforeDays": {"type": "integer", "minimum": 1, "maximum": 100000},
+            "schedule": {"type": "string"},
+            "suspend": {"type": "boolean"}
+          }
+        }
+      }
+    }
+  }
+}

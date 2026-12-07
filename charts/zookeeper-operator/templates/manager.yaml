@@ -1,0 +1,138 @@
+{{- $watch := required "watchNamespace must name an existing workload namespace" .Values.watchNamespace -}}
+{{- if eq .Release.Namespace $watch -}}
+{{- fail "watchNamespace must differ from the release namespace to isolate the webhook signing key" -}}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "zk.name" . }}-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "zk.labels" . | nindent 4 }}
+---
+{{- $role := .Files.Get "generated/manager-role.yaml" | fromYaml }}
+{{- $_ := set $role.metadata "name" (printf "%s-manager" (include "zk.name" .)) }}
+{{ toYaml $role }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "zk.name" . }}-manager
+  namespace: {{ $watch }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "zk.name" . }}-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "zk.name" . }}-manager
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "zk.name" . }}-manager
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [get, create, update]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "zk.name" . }}-manager
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "zk.name" . }}-manager
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "zk.name" . }}-manager
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "zk.name" . }}-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "zk.labels" . | nindent 4 }}
+    app.kubernetes.io/component: manager
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zookeeper-operator
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: manager
+  template:
+    metadata:
+      labels:
+        {{- include "zk.labels" . | nindent 8 }}
+        app.kubernetes.io/component: manager
+    spec:
+      serviceAccountName: {{ include "zk.name" . }}-manager
+      securityContext:
+        {{- include "zk.podSecurity" . | nindent 8 }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: manager
+          image: {{ include "zk.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: [/manager]
+          args:
+            - --leader-elect
+            - --watch-namespace={{ $watch }}
+            - --cluster-domain={{ .Values.clusterDomain }}
+            - --health-probe-bind-address=:8081
+            - --metrics-bind-address=:8080
+          ports:
+            - {name: metrics, containerPort: 8080}
+            - {name: health, containerPort: 8081}
+            - {name: webhook, containerPort: 9443}
+          volumeMounts:
+            - name: tls
+              mountPath: /tmp/k8s-webhook-server/serving-certs
+              readOnly: true
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            initialDelaySeconds: 5
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            initialDelaySeconds: 2
+          securityContext:
+            {{- include "zk.containerSecurity" . | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      volumes:
+        - name: tls
+          secret:
+            secretName: {{ include "zk.serving" . }}
+---
+{{- range $suffix, $port := dict "webhook" 443 "metrics" 8080 }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "zk.name" $ }}-{{ $suffix }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "zk.labels" $ | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/name: zookeeper-operator
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/component: manager
+  ports:
+    - name: {{ $suffix }}
+      port: {{ $port }}
+      targetPort: {{ $suffix }}
+---
+{{- end }}

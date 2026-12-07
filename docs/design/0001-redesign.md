@@ -340,7 +340,7 @@ zk    3/3    3         zk-0    3.9.3    5m
   - `paused` 与 `stopped` 互斥，`stopped` 要求持久卷，AdminServer Service 必须为 ClusterIP。PDB 用户下限由 CRD 校验为正数，经过调谐取用户下限与 quorum 安全下限的较大值；
   - 存储容量、访问模式、卷模式、存储类、事务日志卷布局创建后不可变（更新时比较 old/new）。
 - **metadata-only 更新**（finalizer、审批注解）不重复校验旧 spec，避免历史对象无法删除或审批。
-- **证书与可用性**：`hack/webhook-certs.sh` 首次生成自签 CA 与服务端证书，部署复用已有证书，服务端证书可在同一 CA 下续期；CA 迁移必须先建立新旧 CA 的重叠信任。`failurePolicy: Fail`，证书缺失或服务不可用时 CR 写入被拒绝而不是绕过校验。
+- **证书与可用性**：Helm Chart 通过 Hook 安装自签 CA 和服务端证书，用 CronJob 在原 CA 下续签，不依赖 cert-manager。CA 更换必须先建立新旧 CA 的重叠信任。`failurePolicy: Fail`，证书缺失或服务不可用时 CR 写入被拒绝而不是绕过校验。见 [0004：Webhook 证书](0004-webhook-certificates.md)。
 - **暂未启用**：偶数副本 warning、镜像 tag 支持矩阵校验（后续里程碑）。
 - **不写回 spec**：这是硬性约束，代码评审必须拒绝任何 `client.Update(ctx, cr)` 修改 spec 的写法。
 
