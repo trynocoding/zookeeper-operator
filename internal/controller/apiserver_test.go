@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -62,6 +63,9 @@ func TestAPIServer(t *testing.T) {
 	r := &ClusterReconciler{Client: kube, Scheme: scheme, ClusterDomain: "cluster.local"}
 	t.Run("apply pinned config through resize and recovery", func(t *testing.T) { testApplyPinnedConfig(t, r) })
 	t.Run("block drain below verified quorum", func(t *testing.T) { testNotReadyEviction(t, r) })
+	t.Run("protect disruption budget when JAAS accounts are missing", func(t *testing.T) {
+		testMissingJAASAccountsBudget(t, r)
+	})
 	t.Run("apply disabled ports through server-side apply", func(t *testing.T) { testDisabledPortsApply(t, r) })
 	t.Run("preserve explicit false and zero values through finalizer patches", func(t *testing.T) {
 		testFinalizerPreservesZeroValues(t, r)
@@ -72,6 +76,67 @@ func TestAPIServer(t *testing.T) {
 	t.Run("reject zero termination grace period", func(t *testing.T) {
 		testTerminationGracePeriodMustBePositive(t, r)
 	})
+}
+
+func testMissingJAASAccountsBudget(t *testing.T, r *ClusterReconciler) {
+	ctx := t.Context()
+	zk := testZk(3)
+	zk.Name = "jaas-budget"
+	zk.Spec.Storage.Data.Size = resource.MustParse("1Gi")
+	zk.Spec.ClientAuth = &v1alpha1.ClientAuthSpec{UsersSecretName: "jaas-budget-users"}
+	accounts := jaasAccounts(zk.Namespace, zk.Spec.ClientAuth.UsersSecretName)
+	if err := r.Create(ctx, accounts); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Create(ctx, zk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcile(ctx, zk); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	key := client.ObjectKeyFromObject(zk)
+	readBudget := func(want int) *policyv1.PodDisruptionBudget {
+		t.Helper()
+		var budget policyv1.PodDisruptionBudget
+		if err := r.Get(ctx, key, &budget); err != nil {
+			t.Fatal(err)
+		}
+		if !ownedObject(&budget, zk) || budget.Spec.MinAvailable == nil || budget.Spec.MinAvailable.IntValue() != want {
+			t.Fatalf("budget %s should be owned with minAvailable=%d, got %v", key, want, budget.Spec.MinAvailable)
+		}
+		return &budget
+	}
+	readBudget(2)
+	var before appsv1.StatefulSet
+	if err := r.Get(ctx, key, &before); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Delete(ctx, accounts); err != nil {
+		t.Fatal(err)
+	}
+	reconcileMissingAccounts := func() {
+		t.Helper()
+		if _, err := r.reconcile(ctx, zk); err == nil || !strings.Contains(err.Error(), "reading SASL accounts Secret") {
+			t.Fatalf("expected missing account error, got %v", err)
+		}
+	}
+
+	reconcileMissingAccounts()
+	budget := readBudget(3)
+	higher := intstr.FromInt(4)
+	budget.Spec.MinAvailable = &higher
+	if err := r.Update(ctx, budget); err != nil {
+		t.Fatal(err)
+	}
+	reconcileMissingAccounts()
+	readBudget(4)
+	var after appsv1.StatefulSet
+	if err := r.Get(ctx, key, &after); err != nil {
+		t.Fatal(err)
+	}
+	if after.ResourceVersion != before.ResourceVersion {
+		t.Fatal("account configuration failure wrote to the StatefulSet")
+	}
 }
 
 func buildForAPIServer(t *testing.T, zk *v1alpha1.ZookeeperCluster, replicas, floor int32) *build.Resources {

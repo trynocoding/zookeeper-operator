@@ -93,6 +93,26 @@ func TestRenderZooCfgRejectsReservedExtra(t *testing.T) {
 	}
 }
 
+func TestRenderZooCfgRejectsTrimmedReservedExtra(t *testing.T) {
+	// ZooKeeper keeps these characters when it loads zoo.cfg, then strips them
+	// with String.trim() before turning an unknown key into a system property.
+	for _, key := range []string{
+		"superUser\v", "sessionRequireClientSASLAuth\v", "allowSaslFailedClients\x1f", "skipACL\x00",
+		"\x1fskipACL", "admin\v.port", "superUser\v.secondary", " clientPortAddress",
+	} {
+		zc := testCluster()
+		zc.Spec.Config.Extra = map[string]string{key: "true"}
+		if cfg, err := RenderZooCfg(zc); err == nil || strings.Contains(cfg, key) {
+			t.Errorf("config.extra key %q reached zoo.cfg: %v", key, err)
+		}
+	}
+	zc := testCluster()
+	zc.Spec.Config.Extra = map[string]string{"extendedTypesEnabled": "true"}
+	if cfg, err := RenderZooCfg(zc); err != nil || !strings.Contains(cfg, "\nextendedTypesEnabled=true\n") {
+		t.Fatalf("an ordinary setting was rejected or dropped: %v", err)
+	}
+}
+
 func TestRenderZooCfgRejectsWhitelistInjection(t *testing.T) {
 	zc := testCluster()
 	zc.Spec.Config.FourLetterWordWhitelist = []string{"ruok", "srvr", "mntr\nadmin.enableServer=false"}
@@ -328,7 +348,7 @@ func TestUserDisruptionBudgetOnlyRaisesSafetyFloor(t *testing.T) {
 		{2, 0, 3}, {2, 4, 4}, {5, 4, 5},
 	} {
 		zc.Spec.DisruptionBudget.MinAvailable = int32Ptr(tc.user)
-		if got := podDisruptionBudget(zc, tc.observed).Spec.MinAvailable.IntVal; got != tc.want {
+		if got := PodDisruptionBudget(zc, tc.observed).Spec.MinAvailable.IntVal; got != tc.want {
 			t.Errorf("user=%d observed=%d: got %d, want %d", tc.user, tc.observed, got, tc.want)
 		}
 	}

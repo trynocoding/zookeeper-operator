@@ -64,6 +64,22 @@ spec:
               validation is performed by the admission webhook so the CRD stays installable
               on Kubernetes versions without CEL cost-budget support.
             properties:
+              clientAuth:
+                description: |-
+                  ClientAuth requires JAAS/SASL DIGEST-MD5 for all client znode operations.
+                  If omitted, client sessions do not require authentication. Its presence is immutable.
+                properties:
+                  usersSecretName:
+                    description: |-
+                      UsersSecretName refers to a same-namespace, immutable Secret of type
+                      zookeeper.operator.io/jaas-users. Data keys are usernames and their values
+                      are passwords. The operator manages the reserved username "super".
+                    maxLength: 253
+                    minLength: 1
+                    type: string
+                required:
+                - usersSecretName
+                type: object
               clientTLS:
                 description: ClientTLS enables TLS on the client endpoint. Its presence
                   is immutable.

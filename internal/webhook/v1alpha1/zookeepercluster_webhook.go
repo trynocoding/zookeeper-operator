@@ -118,6 +118,13 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 		}
 	}
 
+	if spec.ClientAuth != nil {
+		secret := spec.ClientAuth.UsersSecretName
+		if problems := validation.IsDNS1123Subdomain(secret); len(problems) > 0 {
+			errs = append(errs, field.Invalid(field.NewPath("spec", "clientAuth", "usersSecretName"), secret, strings.Join(problems, "; ")))
+		}
+	}
+
 	if cfg.AdminServer.IsEnabled() && isZooKeeperPort(spec, cfg.AdminServer.Port) {
 		errs = append(errs, field.Invalid(configPath.Child("adminServer", "port"), cfg.AdminServer.Port,
 			"enabled AdminServer port conflicts with a ZooKeeper port"))
@@ -164,6 +171,9 @@ func validateImmutable(old, new *zkv1.ZookeeperClusterSpec) field.ErrorList {
 	var errs field.ErrorList
 	if (old.ClientTLS == nil) != (new.ClientTLS == nil) {
 		errs = append(errs, field.Forbidden(field.NewPath("spec", "clientTLS"), "client TLS mode is immutable"))
+	}
+	if (old.ClientAuth == nil) != (new.ClientAuth == nil) {
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "clientAuth"), "client authentication mode is immutable"))
 	}
 	errs = append(errs, validateVolumeImmutable(field.NewPath("spec", "storage", "data"),
 		&old.Storage.Data, &new.Storage.Data)...)

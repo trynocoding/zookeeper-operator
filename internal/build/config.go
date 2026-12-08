@@ -112,6 +112,12 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 	line("dynamicConfigFile", "/data/zoo.cfg.dynamic")
 	line("reconfigEnabled", true)
 	line("standaloneEnabled", false)
+	if c.Spec.ClientAuth != nil {
+		line("authProvider.1", "org.apache.zookeeper.server.auth.SASLAuthenticationProvider")
+		line("sessionRequireClientSASLAuth", true)
+		// ZooKeeper 3.9+ defaults to FIPS compatibility mode, which disables DIGEST-MD5.
+		line("fips-mode", false)
+	}
 
 	keys := make([]string, 0, len(cfg.Extra))
 	for key := range cfg.Extra {
@@ -119,8 +125,7 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if key == "" || strings.ContainsAny(key, " \t\r\n\f=:#!\\") ||
-			strings.ContainsAny(cfg.Extra[key], "\r\n\\") {
+		if !validExtraKey(key) || strings.ContainsAny(cfg.Extra[key], "\r\n\\") {
 			return "", fmt.Errorf("config.extra key %q or its value contains unsupported properties syntax", key)
 		}
 		lower := strings.ToLower(key)
@@ -132,6 +137,16 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 		line(key, cfg.Extra[key])
 	}
 	return b.String(), nil
+}
+
+// validExtraKey rejects syntax that java.util.Properties cannot represent as one
+// key, and every character up to U+0020. ZooKeeper keeps such a character in the
+// key when it loads zoo.cfg, then strips it with String.trim() before turning an
+// unknown key into a system property: "superUser\v" passes the reserved-key
+// checks below as a distinct key but still becomes zookeeper.superUser.
+func validExtraKey(key string) bool {
+	return key != "" && !strings.ContainsAny(key, "=:#!\\") &&
+		strings.IndexFunc(key, func(r rune) bool { return r <= ' ' }) < 0
 }
 
 // validFourLetterCommand keeps user-supplied whitelist entries from adding
@@ -155,10 +170,13 @@ func operatorOwnedConfigKey(lower string) bool {
 	switch lower {
 	case "clientport", "clientportaddress", "secureclientport", "secureclientportaddress",
 		"servercnxnfactory", "client.portunification", "portunification",
-		"sslquorum", "sslquorumreloadcertfiles":
+		"sslquorum", "sslquorumreloadcertfiles", "sessionrequireclientsaslauth", "requireclientauthscheme",
+		"allowsaslfailedclients", "superuser", "fips-mode", "enforce.auth.enabled", "enforce.auth.schemes":
 		return true
 	}
-	return strings.HasPrefix(lower, "ssl.") || strings.HasPrefix(lower, "admin.")
+	return strings.HasPrefix(lower, "ssl.") || strings.HasPrefix(lower, "admin.") ||
+		strings.HasPrefix(lower, "authprovider.") || strings.HasPrefix(lower, "sasl.") ||
+		strings.HasPrefix(lower, "superuser.")
 }
 
 // ValidateJVMOptions rejects options that would override operator-managed
@@ -174,6 +192,9 @@ func ValidateJVMOptions(options []string) error {
 			return fmt.Errorf("jvm.extraOptions[%d] must not contain whitespace", i)
 		}
 		property, _, _ := strings.Cut(strings.ToLower(option), "=")
+		if property == "-djava.security.auth.login.config" {
+			return fmt.Errorf("jvm.extraOptions[%d] must not override the operator-managed JAAS configuration", i)
+		}
 		if key, ok := strings.CutPrefix(property, "-dzookeeper."); ok &&
 			(key == "skipacl" || key == "digestauthenticationprovider.superdigest" || operatorOwnedConfigKey(key)) {
 			return fmt.Errorf("jvm.extraOptions[%d] must not override operator-managed properties", i)

@@ -23,7 +23,8 @@ API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。
 - PodDisruptionBudget `<name>`。
 - ConfigMap `<name>-config`（可变，放引导种子）和 `<name>-config-<hash>`（不可变，放静态 `zoo.cfg` 和 `logback.xml`）。
 - discovery ConfigMap `<name>-discovery`。
-- Secret `<name>-superuser`，自动生成 digest 凭据，用于 reconfig。
+- Secret `<name>-superuser`，自动生成 Operator 凭据，用于读取成员配置和执行 reconfig。
+- 启用 `clientAuth` 时，Operator 根据账号 Secret 和管理凭据的版本生成不可变 Secret `<name>.jaas-<hash>`，存放服务端 JAAS 文件。
 
 默认值：3 副本，镜像 `zookeeper:3.9.7`，数据卷 20Gi，回收策略 Retain。副本数范围 1–255。
 
@@ -151,7 +152,7 @@ ZooKeeper 的 Prometheus provider 可以打开，默认 7000。Operator 自己�
 
 ### 安全和准入
 
-每个集群自动生成 `<name>-superuser` Secret，里面有 `username` 和 `password`。JVM 注入 superDigest，Operator 用同一份凭据执行 reconfig。
+每个集群自动生成 `<name>-superuser` Secret，供 Operator 读取 `/zookeeper/config` 和执行 reconfig。不要把这份管理凭据分发给业务。未启用 JAAS 时，Operator 使用 ZooKeeper 原生 `digest`，业务访问不强制认证；启用 JAAS 后，Operator 使用独立的 SASL 管理账号。
 
 默认 4lw 白名单只有 `ruok`、`srvr`、`mntr`，不设置 `skipACL`。
 
@@ -170,13 +171,19 @@ kubectl apply -f config/samples/zk_client_tls.yaml
 
 TLS 模式在创建时确定，不能给已有明文 ensemble 原地开启。证书到期前，以相同的 `ca.crt` 创建**新名字**的不可变 Secret，再修改 `spec.clientTLS.secretName`。Operator 验证证书后按现有 quorum 门禁滚动；完成前保留旧 Secret。不要删除后重建同名 Secret，也不要在此流程中更换 CA。若在线证书已过期，Operator 不能通过 TLS 验证成员并自动滚动，请在过期前续期。
 
+#### 为客户端启用 JAAS 用户名、密码认证
+
+创建集群时设置 `spec.clientAuth.usersSecretName`，指向同 namespace、类型为 `zookeeper.operator.io/jaas-users` 的不可变 Secret。每个键是用户名，值是密码。Operator 通过私有 Secret 挂载服务端 JAAS 文件；业务客户端使用 SASL `DIGEST-MD5` 登录，匿名、错误密码及仅使用 `addauth digest` 的连接都不能执行 znode 操作。Java 客户端（包括 `zkCli`）必须设置 `-Dzookeeper.fips-mode=false` 才会使用 `DIGEST-MD5`，否则按匿名连接处理并被拒绝。未配置 `clientAuth` 时不强制认证，已有 znode ACL 仍生效。
+
+认证模式创建后不可切换，避免滚动期间出现一部分成员允许匿名访问。账号变更有两种方式：使用新名称的不可变 Secret 并修改 `usersSecretName`，或删除后用同名重建；两种方式都会触发滚动更新。如需不断服务地轮换凭据，先让新旧两个账号并存，迁移客户端和必要的 ACL 后再移除旧账号。账号 Secret 缺失或不符合要求时，Operator 会在状态中报错，暂停工作负载变更，并继续按需收紧 PDB。已运行的 Pod 继续使用已有的 JAAS 文件。Operator 生成的历史 JAAS Secret 随 CR 删除；如需提前清理，先确认不再有 Pod 或 StatefulSet 模板引用。`DIGEST-MD5` 不加密业务流量，建议与 `clientTLS` 一起启用。为此服务端会关闭 ZooKeeper 的 FIPS 兼容模式，不能用于要求保留该模式的环境；关闭后默认 TLS 协议变为 TLSv1.3（仍接受 TLS 1.2 客户端），Java 客户端关闭该模式后还会按证书 SAN 校验连接的主机名。详见 [JAAS 示例](config/samples/README.md#客户端-jaas-认证)。
+
 跨字段和不可变校验放在 validating webhook，不依赖 CRD CEL。webhook 用自签证书，`failurePolicy: Fail`：证书、Service 或 Operator 不可用时，CR 的创建和更新会被拒绝。
 
 webhook 拒绝的情况：
 
 - `metadata.name` 不是 DNS-1035 label，或超过 54 字符。
 - 启用的 AdminServer 或 metrics 端口与 2181/2888/3888 冲突；设置 `clientTLS` 时也不能占用 2282。两者都启用时端口不能相同。
-- 创建后增加或移除 `clientTLS`，或在 TLS 模式关闭 AdminServer。
+- 创建后增加或移除 `clientTLS` 或 `clientAuth`，或在 TLS 模式关闭 AdminServer。
 - `config.extra` 使用保留键、`server.*`、`group.*`、`weight.*`，或语法不合法。
 - 4lw 命令不是小写。
 - JVM 参数含空白，或覆盖 skipACL/superDigest。
@@ -251,11 +258,11 @@ flowchart LR
 - AdminServer 和 metrics 不得占用已启用的客户端端口或 quorum/选举端口，也不能使用相同端口。禁用的端口不加入 headless Service 或 Pod 声明。明文模式关闭 AdminServer 时，4lw 白名单必须包含 `ruok` 和 `srvr`。
 - 4lw 只接受小写命令名，最多 32 个，每个最多 32 字符。
 - 数值字段有最小值：`tickTime`、`initLimit`、`syncLimit`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`snapRetainCount` 都 ≥1；`maxClientCnxns` 可以为 0；端口范围 1–65535。
-- `config.extra` 的 key 不能含空白、`=`、`:`、`#`、`!`、反斜杠；value 不能含换行或反斜杠。
-- `jvm.extraOptions` 最多 64 个，每个最多 1024 字符；元素里不能有空白；不能覆盖 skipACL/superDigest、`admin.*`、客户端监听或 `ssl.*` 属性。
+- `config.extra` 的 key 不能含空白或控制字符、`=`、`:`、`#`、`!`、反斜杠（ZooKeeper 会先去掉键名首尾的这类字符再解析，因此 `superUser` 加一个尾部控制字符也视为保留键）；value 不能含换行或反斜杠。
+- `jvm.extraOptions` 最多 64 个，每个最多 1024 字符；元素里不能有空白；不能覆盖 skipACL/superDigest、监听和 TLS 属性、SASL 强制认证配置或 `java.security.auth.login.config`。
 - `scheduling.terminationGracePeriodSeconds` 最小 1，0 会被 CRD 拒绝；未设置时默认 60。
 - `logging.format: json` 是简单 pattern，不是带转义的 JSON encoder。消息里有引号或换行时，输出可能不是合法 JSON。
-- 仅支持服务器身份验证的客户端 TLS；不支持 quorum TLS、mTLS、SASL 或细粒度 ACL。客户端与 AdminServer 监听、quorum TLS 开关和 `ssl.*` 配置由 Operator 保留。
+- 支持客户端 TLS 服务端证书验证和可选 JAAS/SASL `DIGEST-MD5`；不支持 quorum TLS、mTLS、Kerberos 或 Operator 托管的 znode ACL。客户端与 AdminServer 监听、quorum TLS 开关和 `ssl.*`、`authProvider.*`、`sasl.*`、`superUser[.*]`、`fips-mode` 及 SASL 强制认证配置由 Operator 保留。
 
 ### 存储
 
@@ -437,6 +444,7 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 | `zk_service_loadbalancer.yaml` | 客户端 LoadBalancer 和外部发现 |
 | `zk_service_nodeport.yaml` | 客户端 NodePort |
 | `zk_client_tls.yaml` | 客户端 TLS 和证书续期 |
+| `zk_client_auth.yaml` | 客户端 JAAS 用户名、密码认证 |
 | `zk_private_registry.yaml` | 私有仓库拉取镜像 |
 | `zk_zone_scheduling.yaml` | 多可用区调度 |
 | `zk_config_tuning.yaml` | ZooKeeper 参数调优 |
@@ -630,7 +638,8 @@ go test -race ./...
 
 ```bash
 make test-e2e                         # 全部示例（含认证镜像仓库）
-E2E_LABEL_FILTER=smoke make test-e2e   # 安装、私有仓库、LB 发现、TLS/扩缩容/轮换
+E2E_LABEL_FILTER=smoke make test-e2e   # 安装、私有仓库、LB 发现、TLS/JAAS、扩缩容
+E2E_LABEL_FILTER='client-auth || zk_v1alpha1_zookeepercluster' make test-e2e  # 对比 JAAS 与免认证，并验证 Operator 扩缩容和账号轮换
 E2E_LABEL_FILTER=zk_stopped make test-e2e  # 只跑停机恢复示例
 ZK_TAG=3.8.4 make test-e2e             # 默认 ZooKeeper 3.9.7；只覆盖示例的镜像 tag
 ```
@@ -649,7 +658,7 @@ KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -
 - dynamic seed 排序、config hash。
 - StatefulSet 关键字段：Parallel、OnDelete、探针、init 脚本、PVC。
 - PDB 按已验证的投票余量计算；无法验证 quorum 时阻止 NotReady Pod 驱逐。
-- `/zookeeper/config` 解析、superuser digest、reconfig server line。
+- `/zookeeper/config` 解析、superuser digest、JAAS/SASL 握手、reconfig server line。
 - planner 的 bootstrap、成员变更、停止恢复和成员表不匹配。
 - status 的 Available、Degraded、ConfigurationReady、operation。
 - rollout victim 选择：follower 优先、leader 最后、排除非投票者、单节点保护。
@@ -662,7 +671,7 @@ KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -
 这些还没做：
 
 - quorum TLS、mTLS、CA 轮换和自动签发。
-- ACL：digest/SASL、znode 级授权。
+- Operator 托管的 znode 级 ACL。
 - `ZookeeperZnode` CRD：chroot 自助服务、每租户 discovery。
 - ServiceMonitor、PrometheusRule、Grafana dashboard。
 - PVC 在线扩容。

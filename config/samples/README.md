@@ -2,7 +2,7 @@
 
 先按[快速开始](../../README.md#快速开始)部署 Operator。以下命令从仓库根目录执行，使用 `default` 命名空间和 Bash；等待和 TLS 示例还用到 `jq`，TLS 示例另需 `openssl`。
 
-每个 YAML 的 `metadata.name` 都不同。**每次只应用一个示例**，不要 `kubectl apply -f config/samples/`：有的示例需要先准备 Secret，有的使用较多资源或会暴露端口。大多数示例显式使用 `local-path`；没有这个 StorageClass 时，应用前改成集群实际提供的名称。TLS、NodePort 和私有仓库示例使用默认 StorageClass；集群没有默认类时须显式填写。卷布局创建后不可更改。
+每个 YAML 的 `metadata.name` 都不同。**每次只应用一个示例**，不要 `kubectl apply -f config/samples/`：有的示例需要先准备 Secret，有的使用较多资源或会暴露端口。大多数示例显式使用 `local-path`；没有这个 StorageClass 时，应用前改成集群实际提供的名称。TLS、JAAS、NodePort 和私有仓库示例使用默认 StorageClass；集群没有默认类时须显式填写。卷布局创建后不可更改。
 
 | 文件 | 场景 |
 |---|---|
@@ -19,6 +19,7 @@
 | [`zk_service_loadbalancer.yaml`](zk_service_loadbalancer.yaml) | [LoadBalancer 和外部地址发现](#loadbalancer-和外部地址发现) |
 | [`zk_service_nodeport.yaml`](zk_service_nodeport.yaml) | [通过 NodePort 连接](#通过-nodeport-连接) |
 | [`zk_client_tls.yaml`](zk_client_tls.yaml) | [客户端 TLS 和证书续期](#客户端-tls-和证书续期) |
+| [`zk_client_auth.yaml`](zk_client_auth.yaml) | [客户端 JAAS 认证](#客户端-jaas-认证) |
 | [`zk_private_registry.yaml`](zk_private_registry.yaml) | [私有仓库拉取](#私有仓库拉取) |
 | [`zk_zone_scheduling.yaml`](zk_zone_scheduling.yaml) | zone 打散、反亲和、toleration；zone 硬约束要求节点有对应标签 |
 | [`zk_config_tuning.yaml`](zk_config_tuning.yaml) | `config.extra`、会话超时、日志和快照自动清理 |
@@ -242,6 +243,47 @@ zk_tls get /demo-tls
 ```
 
 三行 Pod 输出都应是 `zk-tls-server-v2`，读操作应返回 `kept`。确认无其他用户引用后再删除旧 Secret。TLS 只保护客户端连接，不加密成员之间的流量，也不要求客户端证书。[更多限制](../../README.md#为客户端启用-tls)
+
+## 客户端 JAAS 认证
+
+创建示例账号 Secret（这里的密码仅用于演示），然后应用 CR：
+
+```bash
+kubectl -n default create -f - <<'YAML'
+apiVersion: v1
+kind: Secret
+metadata:
+  name: zk-jaas-users
+  namespace: default
+type: zookeeper.operator.io/jaas-users
+immutable: true
+stringData:
+  app: demo-password-do-not-use-in-production
+YAML
+kubectl apply -f config/samples/zk_client_auth.yaml
+wait_ready zk-jaas
+```
+
+用户名允许 1–64 位 ASCII 字母、数字、下划线和连字符；`super` 保留给 Operator。密码允许 1–256 位可打印 ASCII，不能含 `${`。业务应用只挂载自己的客户端 JAAS 文件，不挂载 ZooKeeper 的账号 Secret 或管理 Secret：
+
+```text
+Client {
+  org.apache.zookeeper.server.auth.DigestLoginModule required
+  username="app"
+  password="demo-password-do-not-use-in-production";
+};
+```
+
+在安装了 ZooKeeper 客户端、能访问 Service 的环境中运行（按需修改域名）：
+
+```bash
+CLIENT_JVMFLAGS='-Dzookeeper.fips-mode=false -Djava.security.auth.login.config=/path/to/client-jaas.conf' \
+  zkCli.sh -server zk-jaas-client.default.svc.cluster.local:2181 create /jaas-demo kept
+CLIENT_JVMFLAGS='-Dzookeeper.sasl.client=false' \
+  zkCli.sh -server zk-jaas-client.default.svc.cluster.local:2181 get /jaas-demo
+```
+
+第一条应创建 znode，第二条应因未认证而被拒绝。如果同时启用了 `spec.clientTLS`，改用 TLS 端口 `2282` 并配置客户端信任链。JAAS 只认证 ZooKeeper 会话，不加密流量，也不保护 AdminServer HTTP 接口。清理示例时，在 `kubectl delete zk zk-jaas` 完成后删除自行创建的 `zk-jaas-users` Secret。
 
 ## 私有仓库拉取
 

@@ -29,6 +29,18 @@ const (
 // Dial connects to the first reachable member and authenticates with the cluster
 // superuser. endpoints are host:port strings.
 func Dial(ctx context.Context, endpoints []string, superUser string, adminPort int32, tlsConfig *tls.Config) (*ZKClient, error) {
+	return dial(ctx, endpoints, superUser, "", "", adminPort, tlsConfig)
+}
+
+// DialSASL uses the ZooKeeper SASL DIGEST-MD5 handshake instead of a digest auth packet.
+func DialSASL(ctx context.Context, endpoints []string, username, password string, adminPort int32, tlsConfig *tls.Config) (*ZKClient, error) {
+	if username == "" || password == "" {
+		return nil, errors.New("missing ZooKeeper SASL credentials")
+	}
+	return dial(ctx, endpoints, "", username, password, adminPort, tlsConfig)
+}
+
+func dial(ctx context.Context, endpoints []string, superUser, username, password string, adminPort int32, tlsConfig *tls.Config) (*ZKClient, error) {
 	if len(endpoints) == 0 {
 		return nil, ErrUnavailable
 	}
@@ -36,6 +48,16 @@ func Dial(ctx context.Context, endpoints []string, superUser string, adminPort i
 	if tlsConfig != nil {
 		dial = func(network, address string, timeout time.Duration) (net.Conn, error) {
 			return tls.DialWithDialer(&net.Dialer{Timeout: timeout}, network, address, tlsConfig)
+		}
+	}
+	if username != "" {
+		transport := dial
+		dial = func(network, address string, timeout time.Duration) (net.Conn, error) {
+			socket, err := transport(network, address, timeout)
+			if err != nil {
+				return nil, err
+			}
+			return &saslConn{Conn: socket, username: username, password: password}, nil
 		}
 	}
 	conn, events, err := zk.Connect(endpoints, dialTimeout, zk.WithLogInfo(false), zk.WithDialer(dial))

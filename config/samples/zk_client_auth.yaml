@@ -1,0 +1,19 @@
+# 应用前创建不可变账号 Secret zk-jaas-users，步骤见本目录 README。
+apiVersion: zookeeper.operator.io/v1alpha1
+kind: ZookeeperCluster
+metadata:
+  name: zk-jaas
+  namespace: default
+spec:
+  clientAuth:
+    usersSecretName: zk-jaas-users
+  storage:
+    data:
+      size: 1Gi
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi

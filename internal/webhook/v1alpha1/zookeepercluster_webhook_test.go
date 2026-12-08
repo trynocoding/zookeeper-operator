@@ -159,6 +159,46 @@ func TestValidateUpdateAllowsScalingPastUserPDBFloor(t *testing.T) {
 	}
 }
 
+func TestClientAuthAdmission(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	plain := validCluster()
+	secured := plain.DeepCopy()
+	secured.Spec.ClientAuth = &zkv1.ClientAuthSpec{UsersSecretName: "zk-jaas-users"}
+	if _, err := validator.ValidateCreate(t.Context(), secured); err != nil {
+		t.Fatalf("valid JAAS configuration rejected: %v", err)
+	}
+	for _, change := range [][2]*zkv1.ZookeeperCluster{{plain, secured}, {secured, plain}} {
+		if _, err := validator.ValidateUpdate(t.Context(), change[0], change[1]); !apierrors.IsInvalid(err) {
+			t.Errorf("switching the JAAS mode of a live cluster must be rejected: %v", err)
+		}
+	}
+	renewed := secured.DeepCopy()
+	renewed.Spec.ClientAuth.UsersSecretName = "zk-jaas-users-v2"
+	if _, err := validator.ValidateUpdate(t.Context(), secured, renewed); err != nil {
+		t.Fatalf("changing the accounts Secret rejected: %v", err)
+	}
+	renewed.Spec.ClientAuth.UsersSecretName = "other/namespace"
+	if _, err := validator.ValidateCreate(t.Context(), renewed); !apierrors.IsInvalid(err) {
+		t.Fatalf("invalid JAAS Secret name was accepted: %v", err)
+	}
+}
+
+func TestConfigExtraRejectsTrimmedReservedKeys(t *testing.T) {
+	validator := &ZookeeperClusterValidator{}
+	// ZooKeeper trims these characters from a zoo.cfg key, so each one would
+	// reach the server as the operator-owned setting it spells.
+	for _, key := range []string{"superUser\v", "sessionRequireClientSASLAuth\v", "skipACL\x1f", "clientPortAddress\x00"} {
+		cr := validCluster()
+		cr.Spec.Config.Extra = map[string]string{key: "true"}
+		if _, err := validator.ValidateCreate(t.Context(), cr); !apierrors.IsInvalid(err) {
+			t.Errorf("config.extra key %q was accepted on create: %v", key, err)
+		}
+		if _, err := validator.ValidateUpdate(t.Context(), validCluster(), cr); !apierrors.IsInvalid(err) {
+			t.Errorf("config.extra key %q was accepted on update: %v", key, err)
+		}
+	}
+}
+
 func TestClientTLSAdmission(t *testing.T) {
 	validator := &ZookeeperClusterValidator{}
 	plain := validCluster()

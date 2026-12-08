@@ -387,6 +387,17 @@ type ClientTLSSpec struct {
 	SecretName string `json:"secretName"`
 }
 
+// ClientAuthSpec enables mandatory username/password SASL authentication for
+// ZooKeeper client sessions. It does not authenticate quorum peers.
+type ClientAuthSpec struct {
+	// UsersSecretName refers to a same-namespace, immutable Secret of type
+	// zookeeper.operator.io/jaas-users. Data keys are usernames and their values
+	// are passwords. The operator manages the reserved username "super".
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	UsersSecretName string `json:"usersSecretName"`
+}
+
 // ZookeeperClusterSpec defines the desired state of ZookeeperCluster. Cross-field
 // validation is performed by the admission webhook so the CRD stays installable
 // on Kubernetes versions without CEL cost-budget support.
@@ -407,6 +418,10 @@ type ZookeeperClusterSpec struct {
 
 	// ClientTLS enables TLS on the client endpoint. Its presence is immutable.
 	ClientTLS *ClientTLSSpec `json:"clientTLS,omitempty"`
+
+	// ClientAuth requires JAAS/SASL DIGEST-MD5 for all client znode operations.
+	// If omitted, client sessions do not require authentication. Its presence is immutable.
+	ClientAuth *ClientAuthSpec `json:"clientAuth,omitempty"`
 
 	// Config contains supported zoo.cfg settings.
 	// +kubebuilder:default={}

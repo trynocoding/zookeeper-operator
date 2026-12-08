@@ -168,6 +168,10 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 	zk.StartupProbe = startup
 	zk.LivenessProbe = liveness
 	zk.ReadinessProbe = readiness
+	if c.Spec.ClientAuth != nil {
+		volumes = append(volumes, configureClientAuth(in.JAASSecretName, &zk))
+		podAnnotations[JAASAdminHashAnnotation] = in.JAASAdminHash
+	}
 	if c.Spec.ClientTLS != nil {
 		volumes = append(volumes, configureClientTLS(in, &initContainer, &zk, readiness)...)
 		podAnnotations[ClientTLSCAHashAnnotation] = in.ClientTLSCAHash
@@ -314,7 +318,10 @@ func jvmFlags(c *v1alpha1.ZookeeperCluster, superUserDigest string) string {
 		fmt.Sprintf("-Xmx%dm", heapMiB),
 		"-XX:+ExitOnOutOfMemoryError",
 	}
-	if superUserDigest != "" {
+	if c.Spec.ClientAuth != nil {
+		flags = append(flags, "-Djava.security.auth.login.config="+jaasDir+"/"+JAASConfigKey,
+			"-Dzookeeper.superUser="+JAASAdminUser)
+	} else if superUserDigest != "" {
 		flags = append(flags, "-Dzookeeper.DigestAuthenticationProvider.superDigest="+superUserDigest)
 	}
 	flags = append(flags, c.Spec.JVM.ExtraOptions...)

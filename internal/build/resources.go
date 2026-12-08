@@ -3,6 +3,7 @@ package build
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net"
 	"sort"
 	"strconv"
@@ -40,6 +41,8 @@ type BuildInput struct {
 	Seed            []ensemble.Member
 	ClusterDomain   string
 	SuperUserDigest string
+	JAASSecretName  string
+	JAASAdminHash   string
 	ClientTLSCAHash string
 	ExternalClient  string
 	Replicas        int32
@@ -55,6 +58,9 @@ func Build(in BuildInput) (*Resources, error) {
 	}
 	if err := ValidateJVMOptions(c.Spec.JVM.ExtraOptions); err != nil {
 		return nil, err
+	}
+	if c.Spec.ClientAuth != nil && in.JAASSecretName == "" {
+		return nil, errors.New("missing managed JAAS configuration Secret")
 	}
 	zooCfg, err := RenderZooCfg(c)
 	if err != nil {
@@ -83,7 +89,7 @@ func Build(in BuildInput) (*Resources, error) {
 		ClientService:       clientService(c),
 		AdminService:        adminService(c),
 		MetricsService:      metricsService(c),
-		PodDisruptionBudget: podDisruptionBudget(c, in.DisruptionFloor),
+		PodDisruptionBudget: PodDisruptionBudget(c, in.DisruptionFloor),
 		StatefulSet:         BuildStatefulSet(in, configHash),
 		ConfigHash:          configHash,
 	}
@@ -189,7 +195,8 @@ func metricsService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 	}
 }
 
-func podDisruptionBudget(c *v1alpha1.ZookeeperCluster, floor int32) *policyv1.PodDisruptionBudget {
+// PodDisruptionBudget renders the budget from the observed floor and the cluster spec.
+func PodDisruptionBudget(c *v1alpha1.ZookeeperCluster, floor int32) *policyv1.PodDisruptionBudget {
 	minAvailable := floor
 	if minAvailable == 0 {
 		minAvailable = v1alpha1.Quorum(c.Spec.Replicas)

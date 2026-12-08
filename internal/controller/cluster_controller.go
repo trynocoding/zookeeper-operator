@@ -9,6 +9,7 @@ package controller
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
@@ -27,6 +28,7 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -49,8 +51,18 @@ const (
 
 	superUserNameKey = "username"
 	superUserPassKey = "password"
-	defaultUserName  = "super"
+	defaultUserName  = build.JAASAdminUser
 )
+
+type operatorCredential struct {
+	username, password string
+}
+
+// Store only a verifier for the operator's random 192-bit credential, not for
+// any human-chosen business password. Backups can be restored under a new UID.
+func (c operatorCredential) hash() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(c.username+"\x00"+c.password)))
+}
 
 // ClusterReconciler reconciles a ZookeeperCluster.
 type ClusterReconciler struct {
@@ -146,14 +158,12 @@ type plannedAction struct {
 func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (ctrl.Result, error) {
 	logger := log.FromContext(ctx)
 
-	user, pass, err := r.ensureSuperUser(ctx, zk)
+	credential, err := r.ensureSuperUser(ctx, zk)
 	if err != nil {
 		return r.fail(ctx, zk, &observed{}, err)
 	}
-	digest := ensemble.SuperUserDigest(user, pass)
-	auth := ensemble.SuperUserAuth(user, pass)
 
-	obs, err := r.observe(ctx, zk, auth)
+	obs, err := r.observe(ctx, zk, credential)
 	if err != nil {
 		return r.fail(ctx, zk, &observed{}, err)
 	}
@@ -213,15 +223,25 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		// stable floor so an in-flight rollout can still evict pods.
 		floorDesired = statefulReplicas(obs.sts)
 	}
+	floor := disruptionFloor(zk, obs, floorDesired)
+	jaasSecret, err := r.ensureServerJAAS(ctx, zk, credential)
+	if err != nil {
+		if obs.sts != nil && statefulReplicas(obs.sts) > 0 {
+			err = errors.Join(err, r.tightenDisruptionBudget(ctx, zk, floor))
+		}
+		return r.fail(ctx, zk, obs, err)
+	}
 	res, err := build.Build(build.BuildInput{
 		Cluster:         zk,
 		Seed:            seed,
 		ClusterDomain:   r.ClusterDomain,
-		SuperUserDigest: digest,
+		SuperUserDigest: ensemble.SuperUserDigest(credential.username, credential.password),
+		JAASSecretName:  jaasSecret,
+		JAASAdminHash:   credential.hash(),
 		ClientTLSCAHash: obs.clientTLSCAHash,
 		ExternalClient:  obs.externalClient,
 		Replicas:        plan.stsReplicas,
-		DisruptionFloor: disruptionFloor(zk, obs, floorDesired),
+		DisruptionFloor: floor,
 	})
 	if err != nil {
 		r.Recorder.Event(zk, corev1.EventTypeWarning, "InvalidConfiguration", err.Error())
@@ -542,6 +562,23 @@ func statefulReplicas(sts *appsv1.StatefulSet) int32 {
 	return 0
 }
 
+// Account configuration errors freeze workload changes. Keep protecting the
+// running voters by raising the disruption floor as their observed state changes.
+func (r *ClusterReconciler) tightenDisruptionBudget(ctx context.Context, zk *v1alpha1.ZookeeperCluster, floor int32) error {
+	desired := build.PodDisruptionBudget(zk, floor)
+	live, err := r.checkOwnership(ctx, zk, desired)
+	if err != nil {
+		return err
+	}
+	if live != nil {
+		minAvailable := live.(*policyv1.PodDisruptionBudget).Spec.MinAvailable
+		if minAvailable != nil && minAvailable.IntValue() >= desired.Spec.MinAvailable.IntValue() {
+			return nil
+		}
+	}
+	return r.applyOwnedObject(ctx, zk, desired, live)
+}
+
 func (r *ClusterReconciler) apply(ctx context.Context, zk *v1alpha1.ZookeeperCluster, res *build.Resources) error {
 	objects := []client.Object{
 		res.ConfigMap,
@@ -573,32 +610,39 @@ func (r *ClusterReconciler) apply(ctx context.Context, zk *v1alpha1.ZookeeperClu
 		if obj == nil {
 			continue
 		}
-		if err := controllerutil.SetControllerReference(zk, obj, r.Scheme); err != nil {
+		if err := r.applyOwnedObject(ctx, zk, obj, live[i]); err != nil {
 			return err
-		}
-		gvk, err := apiutil.GVKForObject(obj, r.Scheme)
-		if err != nil {
-			return err
-		}
-		obj.GetObjectKind().SetGroupVersionKind(gvk)
-		if live[i] == nil {
-			if err := r.Create(ctx, obj, client.FieldOwner(build.FieldManager)); err != nil {
-				return fmt.Errorf("creating %T %s: %w", obj, obj.GetName(), err)
-			}
-			continue
-		}
-		if err := r.migrateCreateFields(ctx, live[i]); err != nil {
-			return fmt.Errorf("migrating managed fields on %T %s: %w", obj, obj.GetName(), err)
-		}
-		obj.SetResourceVersion(live[i].GetResourceVersion())
-		if err := r.Patch(ctx, obj, client.Apply, client.FieldOwner(build.FieldManager), client.ForceOwnership); err != nil {
-			return fmt.Errorf("applying %T %s: %w", obj, obj.GetName(), err)
 		}
 	}
 	if res.Discovery == nil {
 		if err := r.deleteDiscoveryIfOwned(ctx, zk); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (r *ClusterReconciler) applyOwnedObject(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obj, live client.Object) error {
+	if err := controllerutil.SetControllerReference(zk, obj, r.Scheme); err != nil {
+		return err
+	}
+	gvk, err := apiutil.GVKForObject(obj, r.Scheme)
+	if err != nil {
+		return err
+	}
+	obj.GetObjectKind().SetGroupVersionKind(gvk)
+	if live == nil {
+		if err := r.Create(ctx, obj, client.FieldOwner(build.FieldManager)); err != nil {
+			return fmt.Errorf("creating %T %s: %w", obj, obj.GetName(), err)
+		}
+		return nil
+	}
+	if err := r.migrateCreateFields(ctx, live); err != nil {
+		return fmt.Errorf("migrating managed fields on %T %s: %w", obj, obj.GetName(), err)
+	}
+	obj.SetResourceVersion(live.GetResourceVersion())
+	if err := r.Patch(ctx, obj, client.Apply, client.FieldOwner(build.FieldManager), client.ForceOwnership); err != nil {
+		return fmt.Errorf("applying %T %s: %w", obj, obj.GetName(), err)
 	}
 	return nil
 }
@@ -618,43 +662,51 @@ func (r *ClusterReconciler) deleteDiscoveryIfOwned(ctx context.Context, zk *v1al
 	return client.IgnoreNotFound(r.Delete(ctx, &cm, deleteUID(&cm)))
 }
 
-func (r *ClusterReconciler) ensureSuperUser(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (string, string, error) {
+func (r *ClusterReconciler) ensureSuperUser(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (operatorCredential, error) {
 	var secret corev1.Secret
 	key := client.ObjectKey{Namespace: zk.Namespace, Name: build.SuperUserSecretName(zk)}
 	err := r.liveReader().Get(ctx, key, &secret)
 	var sts appsv1.StatefulSet
 	stsErr := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts)
 	if stsErr != nil && !apierrors.IsNotFound(stsErr) {
-		return "", "", stsErr
+		return operatorCredential{}, stsErr
 	}
 	if stsErr == nil && !ownedObject(&sts, zk) {
-		return "", "", fmt.Errorf("StatefulSet %s is not controlled by %s", sts.Name, zk.Name)
+		return operatorCredential{}, fmt.Errorf("StatefulSet %s is not controlled by %s", sts.Name, zk.Name)
 	}
 	if err == nil {
-		if !ownedObject(&secret, zk) {
-			return "", "", fmt.Errorf("secret %s is not controlled by %s", key.Name, zk.Name)
+		if !ownedObject(&secret, zk) || !secret.DeletionTimestamp.IsZero() {
+			return operatorCredential{}, fmt.Errorf("secret %s is not available or not controlled by %s", key.Name, zk.Name)
 		}
 		user := string(secret.Data[superUserNameKey])
 		pass := string(secret.Data[superUserPassKey])
 		if user == "" || pass == "" {
-			return "", "", fmt.Errorf("secret %s must contain %q and %q", key.Name, superUserNameKey, superUserPassKey)
+			return operatorCredential{}, fmt.Errorf("secret %s must contain %q and %q", key.Name, superUserNameKey, superUserPassKey)
 		}
-		if stsErr == nil && !templateUsesDigest(&sts.Spec.Template, ensemble.SuperUserDigest(user, pass)) {
-			return "", "", fmt.Errorf("secret %s differs from the running credential; restore the original Secret", key.Name)
+		credential := operatorCredential{user, pass}
+		if zk.Spec.ClientAuth != nil {
+			if user != build.JAASAdminUser || !ptr.Deref(secret.Immutable, false) {
+				return operatorCredential{}, fmt.Errorf("secret %s must be the immutable operator SASL credential", key.Name)
+			}
+			if stsErr == nil && sts.Spec.Template.Annotations[build.JAASAdminHashAnnotation] != credential.hash() {
+				return operatorCredential{}, fmt.Errorf("secret %s differs from the SASL credential pinned by the StatefulSet", key.Name)
+			}
+		} else if stsErr == nil && !templateUsesDigest(&sts.Spec.Template, ensemble.SuperUserDigest(user, pass)) {
+			return operatorCredential{}, fmt.Errorf("secret %s differs from the running credential; restore the original Secret", key.Name)
 		}
-		return user, pass, nil
+		return credential, nil
 	}
 	if !apierrors.IsNotFound(err) {
-		return "", "", err
+		return operatorCredential{}, err
 	}
 
 	if stsErr == nil || zk.Status.RecoveryReplicas != 0 {
-		return "", "", fmt.Errorf("secret %s is missing; restore the original Secret", key.Name)
+		return operatorCredential{}, fmt.Errorf("secret %s is missing; restore the original credential from backup", key.Name)
 	}
 
 	raw := make([]byte, 24)
 	if _, err := rand.Read(raw); err != nil {
-		return "", "", err
+		return operatorCredential{}, err
 	}
 	pass := base64.RawURLEncoding.EncodeToString(raw)
 	secret = corev1.Secret{
@@ -669,16 +721,16 @@ func (r *ClusterReconciler) ensureSuperUser(ctx context.Context, zk *v1alpha1.Zo
 			superUserPassKey: []byte(pass),
 		},
 	}
+	if zk.Spec.ClientAuth != nil {
+		secret.Immutable = ptr.To(true)
+	}
 	if err := controllerutil.SetControllerReference(zk, &secret, r.Scheme); err != nil {
-		return "", "", err
+		return operatorCredential{}, err
 	}
 	if err := r.Create(ctx, &secret); err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			return "", "", err
-		}
-		return "", "", err
+		return operatorCredential{}, fmt.Errorf("creating operator credential Secret %s: %s", key, apierrors.ReasonForError(err))
 	}
-	return defaultUserName, pass, nil
+	return operatorCredential{defaultUserName, pass}, nil
 }
 
 func templateUsesDigest(template *corev1.PodTemplateSpec, digest string) bool {
@@ -733,7 +785,7 @@ func member(id int32, zk *v1alpha1.ZookeeperCluster, clusterDomain string) ensem
 	return build.EnsembleMember(zk, clusterDomain, id)
 }
 
-func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperCluster, auth string) (*observed, error) {
+func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperCluster, credential operatorCredential) (*observed, error) {
 	obs := &observed{}
 	var sts appsv1.StatefulSet
 	err := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts)
@@ -770,7 +822,7 @@ func (r *ClusterReconciler) observe(ctx context.Context, zk *v1alpha1.ZookeeperC
 	if !zk.Spec.Config.AdminServer.IsEnabled() {
 		adminPort = 0
 	}
-	clientImpl, err := r.dial(ctx, endpoints, auth, adminPort, tlsConfig)
+	clientImpl, err := r.dial(ctx, endpoints, credential, zk.Spec.ClientAuth != nil, adminPort, tlsConfig)
 	if err != nil {
 		log.FromContext(ctx).Info("ensemble dial failed", "error", err.Error())
 		obs.ensembleErr = err
@@ -808,7 +860,11 @@ func (r *ClusterReconciler) observeExternalClient(ctx context.Context, zk *v1alp
 	return build.LoadBalancerClientEndpoints(&service, zk.Spec.ClientPort()), nil
 }
 
-func (r *ClusterReconciler) dial(ctx context.Context, endpoints []string, auth string, adminPort int32, tlsConfig *tls.Config) (ensemble.Client, error) {
+func (r *ClusterReconciler) dial(ctx context.Context, endpoints []string, credential operatorCredential, sasl bool, adminPort int32, tlsConfig *tls.Config) (ensemble.Client, error) {
+	if sasl {
+		return ensemble.DialSASL(ctx, endpoints, credential.username, credential.password, adminPort, tlsConfig)
+	}
+	auth := ensemble.SuperUserAuth(credential.username, credential.password)
 	if r.NewEnsembleClient != nil {
 		return r.NewEnsembleClient(ctx, endpoints, auth, adminPort)
 	}
@@ -963,6 +1019,10 @@ func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&corev1.Pod{},
 			handler.EnqueueRequestsFromMapFunc(r.mapPod),
 			builder.WithPredicates(podPredicate())).
+		// Accounts Secrets are user-managed, so Owns does not see them.
+		Watches(&corev1.Secret{},
+			handler.EnqueueRequestsFromMapFunc(r.mapAccountsSecret),
+			builder.WithPredicates(accountsSecretPredicate())).
 		Named("zookeepercluster").
 		Complete(r)
 }
