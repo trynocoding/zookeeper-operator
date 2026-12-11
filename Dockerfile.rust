@@ -1,0 +1,23 @@
+FROM rust:1.96.0-alpine AS builder
+RUN apk add --no-cache build-base ca-certificates
+WORKDIR /src
+COPY rust/ .
+ARG VERSION=dev
+ARG GIT_SHA=unknown
+ARG BUILD_DATE=unknown
+ENV ZK_VERSION=${VERSION} ZK_GIT_SHA=${GIT_SHA} ZK_BUILD_DATE=${BUILD_DATE}
+RUN cargo +1.96.0 build --release --locked -p zk-manager -p zk-pki \
+    && strip /src/target/release/manager /src/target/release/certtool \
+    && mkdir -p /rootfs/etc/ssl/certs /rootfs/home/nonroot /rootfs/tmp \
+    && chmod 1777 /rootfs/tmp \
+    && printf 'nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\n' > /rootfs/etc/passwd \
+    && printf 'nonroot:x:65532:\n' > /rootfs/etc/group \
+    && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/
+
+FROM scratch
+COPY --from=builder /rootfs/ /
+COPY --from=builder /src/target/release/manager /manager
+COPY --from=builder /src/target/release/certtool /certtool
+ENV HOME=/home/nonroot
+USER 65532:65532
+ENTRYPOINT ["/manager"]

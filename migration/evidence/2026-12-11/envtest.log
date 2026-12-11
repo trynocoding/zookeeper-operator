@@ -1,0 +1,169 @@
+baseline=72c79f06072c5118c3dc8f4135f995c7ebede824 toolchain=go1.27.4 platform=linux/amd64
+rust_toolchain=1.96.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.10s
+=== RUN   TestCRDAPIServer
+=== RUN   TestCRDAPIServer/omitted
+=== RUN   TestCRDAPIServer/explicit-false-and-zero
+=== RUN   TestCRDAPIServer/null-optionals
+=== RUN   TestCRDAPIServer/quantity-forms
+=== RUN   TestCRDAPIServer/zero-termination
+=== RUN   TestCRDAPIServer/invalid-replicas-for-schema
+=== RUN   TestCRDAPIServer/status-subresource
+--- PASS: TestCRDAPIServer (7.90s)
+    --- PASS: TestCRDAPIServer/omitted (2.06s)
+    --- PASS: TestCRDAPIServer/explicit-false-and-zero (0.04s)
+    --- PASS: TestCRDAPIServer/null-optionals (0.03s)
+    --- PASS: TestCRDAPIServer/quantity-forms (0.03s)
+    --- PASS: TestCRDAPIServer/zero-termination (0.01s)
+    --- PASS: TestCRDAPIServer/invalid-replicas-for-schema (0.01s)
+    --- PASS: TestCRDAPIServer/status-subresource (0.03s)
+PASS
+ok  	github.com/zookeeper-operator/zookeeper-operator/migration/oracle	7.934s
+baseline=72c79f06072c5118c3dc8f4135f995c7ebede824 toolchain=go1.27.4 platform=linux/amd64
+rust_toolchain=1.96.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.11s
+=== RUN   TestResourceAPIServer
+=== RUN   TestResourceAPIServer/admitted-defaults
+=== RUN   TestResourceAPIServer/admitted-defaults/dynamic
+=== RUN   TestResourceAPIServer/admitted-defaults/static_config
+=== RUN   TestResourceAPIServer/admitted-defaults/discovery
+=== RUN   TestResourceAPIServer/admitted-defaults/headless_service
+I1211 14:39:03.705071 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+I1211 14:39:03.710690 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+=== RUN   TestResourceAPIServer/admitted-defaults/client_service
+=== RUN   TestResourceAPIServer/admitted-defaults/admin_service
+=== RUN   TestResourceAPIServer/admitted-defaults/metrics_service
+=== RUN   TestResourceAPIServer/admitted-defaults/pdb
+=== RUN   TestResourceAPIServer/admitted-defaults/stateful_set
+=== RUN   TestResourceAPIServer/dual-pvc
+=== RUN   TestResourceAPIServer/dual-pvc/dynamic
+=== RUN   TestResourceAPIServer/dual-pvc/static_config
+=== RUN   TestResourceAPIServer/dual-pvc/discovery
+=== RUN   TestResourceAPIServer/dual-pvc/headless_service
+I1211 14:39:03.961279 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+I1211 14:39:03.965932 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+=== RUN   TestResourceAPIServer/dual-pvc/client_service
+=== RUN   TestResourceAPIServer/dual-pvc/admin_service
+=== RUN   TestResourceAPIServer/dual-pvc/metrics_service
+=== RUN   TestResourceAPIServer/dual-pvc/pdb
+=== RUN   TestResourceAPIServer/dual-pvc/stateful_set
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/dynamic
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/static_config
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/discovery
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/headless_service
+I1211 14:39:04.216034 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+I1211 14:39:04.242408 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/client_service
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/admin_service
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/metrics_service
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/pdb
+=== RUN   TestResourceAPIServer/dual-ephemeral-no-discovery/stateful_set
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/dynamic
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/static_config
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/discovery
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/headless_service
+I1211 14:39:04.394678 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+I1211 14:39:04.401083 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/client_service
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/admin_service
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/metrics_service
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/pdb
+=== RUN   TestResourceAPIServer/tls-sasl-load-balancer/stateful_set
+=== RUN   TestResourceAPIServer/zero-pvc
+=== RUN   TestResourceAPIServer/zero-pvc/dynamic
+=== RUN   TestResourceAPIServer/zero-pvc/static_config
+=== RUN   TestResourceAPIServer/zero-pvc/discovery
+=== RUN   TestResourceAPIServer/zero-pvc/headless_service
+I1211 14:39:04.653732 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+I1211 14:39:04.658769 1617895 warnings.go:110] "Warning: spec.SessionAffinity is ignored for headless services"
+=== RUN   TestResourceAPIServer/zero-pvc/client_service
+=== RUN   TestResourceAPIServer/zero-pvc/admin_service
+=== RUN   TestResourceAPIServer/zero-pvc/metrics_service
+=== RUN   TestResourceAPIServer/zero-pvc/pdb
+=== RUN   TestResourceAPIServer/zero-pvc/stateful_set
+--- PASS: TestResourceAPIServer (5.94s)
+    --- PASS: TestResourceAPIServer/admitted-defaults (0.27s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/dynamic (0.01s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/static_config (0.01s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/discovery (0.01s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/headless_service (0.03s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/client_service (0.01s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/admin_service (0.01s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/metrics_service (0.02s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/pdb (0.01s)
+        --- PASS: TestResourceAPIServer/admitted-defaults/stateful_set (0.14s)
+    --- PASS: TestResourceAPIServer/dual-pvc (0.26s)
+        --- PASS: TestResourceAPIServer/dual-pvc/dynamic (0.01s)
+        --- PASS: TestResourceAPIServer/dual-pvc/static_config (0.01s)
+        --- PASS: TestResourceAPIServer/dual-pvc/discovery (0.01s)
+        --- PASS: TestResourceAPIServer/dual-pvc/headless_service (0.01s)
+        --- PASS: TestResourceAPIServer/dual-pvc/client_service (0.01s)
+        --- PASS: TestResourceAPIServer/dual-pvc/admin_service (0.02s)
+        --- PASS: TestResourceAPIServer/dual-pvc/metrics_service (0.02s)
+        --- PASS: TestResourceAPIServer/dual-pvc/pdb (0.01s)
+        --- PASS: TestResourceAPIServer/dual-pvc/stateful_set (0.14s)
+    --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery (0.16s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/dynamic (0.01s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/static_config (0.01s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/discovery (0.00s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/headless_service (0.03s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/client_service (0.02s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/admin_service (0.02s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/metrics_service (0.02s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/pdb (0.01s)
+        --- PASS: TestResourceAPIServer/dual-ephemeral-no-discovery/stateful_set (0.02s)
+    --- PASS: TestResourceAPIServer/tls-sasl-load-balancer (0.27s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/dynamic (0.01s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/static_config (0.01s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/discovery (0.01s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/headless_service (0.01s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/client_service (0.02s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/admin_service (0.02s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/metrics_service (0.02s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/pdb (0.01s)
+        --- PASS: TestResourceAPIServer/tls-sasl-load-balancer/stateful_set (0.13s)
+    --- PASS: TestResourceAPIServer/zero-pvc (0.12s)
+        --- PASS: TestResourceAPIServer/zero-pvc/dynamic (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/static_config (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/discovery (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/headless_service (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/client_service (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/admin_service (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/metrics_service (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/pdb (0.01s)
+        --- PASS: TestResourceAPIServer/zero-pvc/stateful_set (0.02s)
+PASS
+ok  	github.com/zookeeper-operator/zookeeper-operator/migration/oracle	5.972s
+baseline=72c79f06072c5118c3dc8f4135f995c7ebede824 toolchain=go1.27.4 platform=linux/amd64
+rust_toolchain=1.96.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.11s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.29s
+=== RUN   TestControllerCheckpointAPIServer
+=== RUN   TestControllerCheckpointAPIServer/checkpoint-save-join-patches-before-workload
+    controller_apiserver_test.go:71: go-checkpoint-save-join-patches-before-workload stale patch returned 409, fresh patch committed from the new resourceVersion
+    controller_apiserver_test.go:72: rust-checkpoint-save-join-patches-before-workload stale patch returned 409, fresh patch committed from the new resourceVersion
+=== RUN   TestControllerCheckpointAPIServer/checkpoint-clear-committed-join
+    controller_apiserver_test.go:71: go-checkpoint-clear-committed-join stale patch returned 409, fresh patch committed from the new resourceVersion
+    controller_apiserver_test.go:72: rust-checkpoint-clear-committed-join stale patch returned 409, fresh patch committed from the new resourceVersion
+=== RUN   TestControllerCheckpointAPIServer/checkpoint-save-stop-quorum
+    controller_apiserver_test.go:71: go-checkpoint-save-stop-quorum stale patch returned 409, fresh patch committed from the new resourceVersion
+    controller_apiserver_test.go:72: rust-checkpoint-save-stop-quorum stale patch returned 409, fresh patch committed from the new resourceVersion
+=== RUN   TestControllerCheckpointAPIServer/checkpoint-clear-recovery
+    controller_apiserver_test.go:71: go-checkpoint-clear-recovery stale patch returned 409, fresh patch committed from the new resourceVersion
+    controller_apiserver_test.go:72: rust-checkpoint-clear-recovery stale patch returned 409, fresh patch committed from the new resourceVersion
+=== RUN   TestControllerCheckpointAPIServer/rust-kubernetes-adapter
+    controller_apiserver_test.go:79: create, whole-bundle ownership check, create-to-SSA, pinned revision and port pruning passed
+        actual adapter status patch returned HTTP 409, new resourceVersion succeeded
+        real PDB eviction rejection, UID-protected restart, and PodMissing passed
+        two Lease candidates verified acquire, renew, expiry, takeover, and stale-holder rejection
+        managed SASL credential, accounts Secret rotation, and missing-credential recovery checks passed
+--- PASS: TestControllerCheckpointAPIServer (9.76s)
+    --- PASS: TestControllerCheckpointAPIServer/checkpoint-save-join-patches-before-workload (2.38s)
+    --- PASS: TestControllerCheckpointAPIServer/checkpoint-clear-committed-join (0.42s)
+    --- PASS: TestControllerCheckpointAPIServer/checkpoint-save-stop-quorum (0.34s)
+    --- PASS: TestControllerCheckpointAPIServer/checkpoint-clear-recovery (0.34s)
+    --- PASS: TestControllerCheckpointAPIServer/rust-kubernetes-adapter (1.71s)
+PASS
+ok  	github.com/zookeeper-operator/zookeeper-operator/migration/oracle	9.784s

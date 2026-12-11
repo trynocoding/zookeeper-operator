@@ -1,0 +1,19 @@
+[package]
+name = "ensemble-config"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+# Go 1.27.4's strconv.IsPrint uses Unicode 17.0.0.
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+
+[dev-dependencies]
+base64 = "0.22.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[example]]
+name = "ensemble-config-oracle"
+path = "examples/oracle.rs"

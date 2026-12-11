@@ -1,0 +1,112 @@
+baseline=72c79f06072c5118c3dc8f4135f995c7ebede824 toolchain=go1.27.4 api-server=v1.34.1
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.21s
+=== RUN   TestCerttoolParity
+=== RUN   TestCerttoolParity/cli/version
+=== RUN   TestCerttoolParity/cli/no-args
+=== RUN   TestCerttoolParity/cli/unknown
+=== RUN   TestCerttoolParity/cli/version-with-extra
+=== RUN   TestCerttoolParity/cli/bootstrap-help
+=== RUN   TestCerttoolParity/cli/inject-help
+=== RUN   TestCerttoolParity/cli/renew-help
+=== RUN   TestCerttoolParity/cli/new-root-help
+=== RUN   TestCerttoolParity/cli/unknown-flag
+=== RUN   TestCerttoolParity/cli/inject-does-not-take-policy
+=== RUN   TestCerttoolParity/cli/bootstrap-does-not-take-force
+=== RUN   TestCerttoolParity/cli/bad-flag-syntax
+=== RUN   TestCerttoolParity/cli/missing-flag-argument
+=== RUN   TestCerttoolParity/cli/bool-parse-error
+=== RUN   TestCerttoolParity/cli/bool-unattached-is-positional
+=== RUN   TestCerttoolParity/cli/int-parse-error
+=== RUN   TestCerttoolParity/cli/int-overflow
+=== RUN   TestCerttoolParity/cli/positional
+=== RUN   TestCerttoolParity/cli/missing-dir
+=== RUN   TestCerttoolParity/cli/namespace-dots
+=== RUN   TestCerttoolParity/cli/namespace-validation
+=== RUN   TestCerttoolParity/cli/service-validation
+=== RUN   TestCerttoolParity/cli/secret-validation
+=== RUN   TestCerttoolParity/cli/webhook-length
+=== RUN   TestCerttoolParity/cli/equal-secrets
+=== RUN   TestCerttoolParity/cli/policy-order
+=== RUN   TestCerttoolParity/cli/no-client-config
+=== RUN   TestCerttoolParity/cli/output-parent-missing
+=== RUN   TestCerttoolParity/offline-material
+=== RUN   TestCerttoolParity/go-apiserver
+    certtool_apiserver_test.go:152: missing-configuration exit=1 certtool: webhook configuration is missing
+    certtool_apiserver_test.go:152: renew-without-configuration exit=1 certtool: webhook caBundle is missing; run CA injection before renewing
+    certtool_apiserver_test.go:152: clean-bootstrap exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:152: bootstrap-reuse exit=0 <time> INFO reusing webhook certificate leafNotAfter=<time> caNotAfter=<time>
+    certtool_apiserver_test.go:152: renew-empty-trust exit=1 certtool: webhook caBundle is missing; run CA injection before renewing
+    certtool_apiserver_test.go:152: inject-stale exit=1 certtool: the server rejected our request due to an error in our request
+    certtool_apiserver_test.go:152: inject-file exit=0 <time> INFO webhook CA injected configuration=parity-webhook
+    certtool_apiserver_test.go:152: inject-reuse exit=0 
+    certtool_apiserver_test.go:152: renew-healthy exit=0 <time> INFO reusing webhook certificate leafNotAfter=<time> caNotAfter=<time>
+    certtool_apiserver_test.go:152: renew-conflict exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:152: inject-dual-trust exit=0 
+    certtool_apiserver_test.go:152: renew-dual-trust exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:152: foreign-release exit=1 certtool: webhook configuration parity-webhook: object does not belong to Helm release cert-parity/elsewhere
+    certtool_apiserver_test.go:152: wrong-service exit=1 certtool: webhook "verify.parity.example" does not target hook.cert-parity.svc; Service identity is immutable
+    certtool_apiserver_test.go:152: wrong-trust exit=1 certtool: caBundle does not contain the signing CA; refusing to change trust or serving credentials
+    certtool_apiserver_test.go:152: malformed-trust exit=1 certtool: parse caBundle: invalid PEM certificate boundary
+    certtool_apiserver_test.go:152: renew-missing-serving exit=1 certtool: renewal requires both the signing and serving Secrets; recover the missing Secret first
+    certtool_apiserver_test.go:152: bootstrap-repair-serving exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:152: bootstrap-missing-signer exit=1 certtool: signing CA is missing for an existing installation; restore it instead of generating a new CA
+    certtool_apiserver_test.go:152: API server writes proven: stale injection=422 and retry after 409 on a real Secret PUT
+=== RUN   TestCerttoolParity/rust-apiserver
+    certtool_apiserver_test.go:153: missing-configuration exit=1 certtool: webhook configuration is missing
+    certtool_apiserver_test.go:153: renew-without-configuration exit=1 certtool: webhook caBundle is missing; run CA injection before renewing
+    certtool_apiserver_test.go:153: clean-bootstrap exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:153: bootstrap-reuse exit=0 <time> INFO reusing webhook certificate leafNotAfter=<time> caNotAfter=<time>
+    certtool_apiserver_test.go:153: renew-empty-trust exit=1 certtool: webhook caBundle is missing; run CA injection before renewing
+    certtool_apiserver_test.go:153: inject-stale exit=1 certtool: the server rejected our request due to an error in our request
+    certtool_apiserver_test.go:153: inject-file exit=0 <time> INFO webhook CA injected configuration=parity-webhook
+    certtool_apiserver_test.go:153: inject-reuse exit=0 
+    certtool_apiserver_test.go:153: renew-healthy exit=0 <time> INFO reusing webhook certificate leafNotAfter=<time> caNotAfter=<time>
+    certtool_apiserver_test.go:153: renew-conflict exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:153: inject-dual-trust exit=0 
+    certtool_apiserver_test.go:153: renew-dual-trust exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:153: foreign-release exit=1 certtool: webhook configuration parity-webhook: object does not belong to Helm release cert-parity/elsewhere
+    certtool_apiserver_test.go:153: wrong-service exit=1 certtool: webhook "verify.parity.example" does not target hook.cert-parity.svc; Service identity is immutable
+    certtool_apiserver_test.go:153: wrong-trust exit=1 certtool: caBundle does not contain the signing CA; refusing to change trust or serving credentials
+    certtool_apiserver_test.go:153: malformed-trust exit=1 certtool: parse caBundle: invalid PEM certificate boundary
+    certtool_apiserver_test.go:153: renew-missing-serving exit=1 certtool: renewal requires both the signing and serving Secrets; recover the missing Secret first
+    certtool_apiserver_test.go:153: bootstrap-repair-serving exit=0 <time> INFO webhook serving certificate issued under the existing CA service=hook.cert-parity.svc
+    certtool_apiserver_test.go:153: bootstrap-missing-signer exit=1 certtool: signing CA is missing for an existing installation; restore it instead of generating a new CA
+    certtool_apiserver_test.go:153: API server writes proven: stale injection=422 and retry after 409 on a real Secret PUT
+=== RUN   TestCerttoolParity/apiserver-comparison
+=== NAME  TestCerttoolParity
+    certtool_apiserver_test.go:164: cli planned=28, API planned=19, offline planned=1
+--- PASS: TestCerttoolParity (10.77s)
+    --- PASS: TestCerttoolParity/cli/version (0.01s)
+    --- PASS: TestCerttoolParity/cli/no-args (0.01s)
+    --- PASS: TestCerttoolParity/cli/unknown (0.01s)
+    --- PASS: TestCerttoolParity/cli/version-with-extra (0.01s)
+    --- PASS: TestCerttoolParity/cli/bootstrap-help (0.01s)
+    --- PASS: TestCerttoolParity/cli/inject-help (0.02s)
+    --- PASS: TestCerttoolParity/cli/renew-help (0.02s)
+    --- PASS: TestCerttoolParity/cli/new-root-help (0.01s)
+    --- PASS: TestCerttoolParity/cli/unknown-flag (0.01s)
+    --- PASS: TestCerttoolParity/cli/inject-does-not-take-policy (0.01s)
+    --- PASS: TestCerttoolParity/cli/bootstrap-does-not-take-force (0.01s)
+    --- PASS: TestCerttoolParity/cli/bad-flag-syntax (0.01s)
+    --- PASS: TestCerttoolParity/cli/missing-flag-argument (0.01s)
+    --- PASS: TestCerttoolParity/cli/bool-parse-error (0.01s)
+    --- PASS: TestCerttoolParity/cli/bool-unattached-is-positional (0.01s)
+    --- PASS: TestCerttoolParity/cli/int-parse-error (0.01s)
+    --- PASS: TestCerttoolParity/cli/int-overflow (0.01s)
+    --- PASS: TestCerttoolParity/cli/positional (0.01s)
+    --- PASS: TestCerttoolParity/cli/missing-dir (0.01s)
+    --- PASS: TestCerttoolParity/cli/namespace-dots (0.01s)
+    --- PASS: TestCerttoolParity/cli/namespace-validation (0.01s)
+    --- PASS: TestCerttoolParity/cli/service-validation (0.01s)
+    --- PASS: TestCerttoolParity/cli/secret-validation (0.01s)
+    --- PASS: TestCerttoolParity/cli/webhook-length (0.01s)
+    --- PASS: TestCerttoolParity/cli/equal-secrets (0.01s)
+    --- PASS: TestCerttoolParity/cli/policy-order (0.01s)
+    --- PASS: TestCerttoolParity/cli/no-client-config (0.01s)
+    --- PASS: TestCerttoolParity/cli/output-parent-missing (0.02s)
+    --- PASS: TestCerttoolParity/offline-material (0.04s)
+    --- PASS: TestCerttoolParity/go-apiserver (4.77s)
+    --- PASS: TestCerttoolParity/rust-apiserver (5.57s)
+    --- PASS: TestCerttoolParity/apiserver-comparison (0.00s)
+PASS
+ok  	github.com/zookeeper-operator/zookeeper-operator/migration/oracle	10.786s

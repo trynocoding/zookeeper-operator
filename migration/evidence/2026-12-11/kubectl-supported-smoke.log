@@ -1,0 +1,6 @@
+{"client":"v1.34.1","server":"v1.35.0"}
+ok
+zookeepercluster.zookeeper.operator.io/release-admission-smoke
+Metrics via API Service proxy
+zookeeper_operator_webhook_ca_not_after_timestamp_seconds 4950574314
+zookeeper_operator_webhook_serving_cert_not_after_timestamp_seconds 2112334314

@@ -1,0 +1,162 @@
+Creating cluster "zk-e2e-2200431" ...
+ • Ensuring node image (kindest/node:v1.35.0) 🖼  ...
+ ✓ Ensuring node image (kindest/node:v1.35.0) 🖼
+ • Preparing nodes 📦 📦 📦   ...
+ ✓ Preparing nodes 📦 📦 📦 
+ • Writing configuration 📜  ...
+ ✓ Writing configuration 📜
+ • Starting control-plane 🕹️  ...
+ ✓ Starting control-plane 🕹️
+ • Installing CNI 🔌  ...
+ ✓ Installing CNI 🔌
+ • Installing StorageClass 💾  ...
+ ✓ Installing StorageClass 💾
+ • Joining worker nodes 🚜  ...
+ ✓ Joining worker nodes 🚜
+ • Waiting ≤ 2m0s for control-plane = Ready ⏳  ...
+ ✓ Waiting ≤ 2m0s for control-plane = Ready ⏳
+ • Ready after 13s 💚
+Set kubectl context to "kind-zk-e2e-2200431"
+You can now use your cluster with:
+
+kubectl cluster-info --context kind-zk-e2e-2200431
+
+Not sure what to do next? 😅  Check out https://kind.sigs.k8s.io/docs/user/quick-start/
+node/zk-e2e-2200431-control-plane untainted
+node/zk-e2e-2200431-control-plane condition met
+node/zk-e2e-2200431-worker condition met
+node/zk-e2e-2200431-worker2 condition met
+node/zk-e2e-2200431-worker2 labeled
+node/zk-e2e-2200431-worker labeled
+node/zk-e2e-2200431-control-plane labeled
+storageclass.storage.k8s.io/local-path created
+
+WARNING! Your credentials are stored unencrypted in '/tmp/tmp.zKyozCaKF3/docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Login Succeeded
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 104B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/zookeeper:3.9.7
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [1/1] FROM docker.io/library/zookeeper:3.9.7@sha256:3b6f2194309c5db3314a1c3a27ac6698b3e1145679983782a9402510b8789086
+#4 resolve docker.io/library/zookeeper:3.9.7@sha256:3b6f2194309c5db3314a1c3a27ac6698b3e1145679983782a9402510b8789086 0.0s done
+#4 CACHED
+
+#5 exporting to image
+#5 exporting layers done
+#5 exporting manifest sha256:b8c5ab14c875f8f441ead7727cabdbf6285c716dcdbb8c39fbe23d7ee82e1f48 done
+#5 exporting config sha256:d27d8d0e4335cc80e913be3342c31fcf4f66ee8aeb584b417c24759be66a4fc7 done
+#5 exporting attestation manifest sha256:ad7c57200d0db103372f70899e96cfde5883ddf3292375a907609ccda4177ba5 0.0s done
+#5 exporting manifest list sha256:e976d74100677cdee5ecd5828cdd5dbde3e6f395f81a7b511230e138b547f547
+#5 exporting manifest list sha256:e976d74100677cdee5ecd5828cdd5dbde3e6f395f81a7b511230e138b547f547 done
+#5 naming to 127.0.0.1:1029/zookeeper:3.9.7 done
+#5 unpacking to 127.0.0.1:1029/zookeeper:3.9.7 0.0s done
+#5 DONE 0.1s
+
+ Info -> Using --platform pushes only the specified platform manifest of a multi-platform image index.
+         Other components, like attestations, will not be included.
+         To push the complete multi-platform image, remove the --platform flag.
+         
+The push refers to repository [127.0.0.1:1029/zookeeper]
+ad129bf2ca52: Waiting
+665d06e9d1c9: Pushed
+3523dd73a4c5: Waiting
+4f4fb700ef54: Pushed
+3d9d03116615: Pushed
+d91e23042f91: Pushed
+c0f6327dcd8a: Pushed
+66e299183fd5: Pushed
+ad129bf2ca52: Pushed
+5e2cf1b95b67: Pushed
+ba082564e660: Pushed
+3523dd73a4c5: Pushed
+3.9.7: digest: sha256:b8c5ab14c875f8f441ead7727cabdbf6285c716dcdbb8c39fbe23d7ee82e1f48 size: 2195
+secret/zk-regcred created
+docker.io/library/zookeeper operator:rus	saved	
+application/vnd.oci.image.manifest.v1+json sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43
+Importing	elapsed: 6.0 s	total:   0.0 B	(0.0 B/s)	
+docker.io/library/zookeeper operator:rus	saved	
+docker.io/library/zookeeper:3.9.7       	saved	
+application/vnd.oci.image.manifest.v1+json sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43
+application/vnd.oci.image.manifest.v1+json sha256:cd25564e2ebfeb4ecc44a76fc2085dcb74332d4a4d87b586193ce6c0fca1a848
+Importing	elapsed: 6.0 s	total:   0.0 B	(0.0 B/s)	
+docker.io/library/zookeeper operator:rus	saved	
+application/vnd.oci.image.manifest.v1+json sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43
+Importing	elapsed: 6.0 s	total:   0.0 B	(0.0 B/s)	
+docker.io/library/zookeeper operator:rus	saved	
+docker.io/library/zookeeper:3.9.7       	saved	
+application/vnd.oci.image.manifest.v1+json sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43
+application/vnd.oci.image.manifest.v1+json sha256:cd25564e2ebfeb4ecc44a76fc2085dcb74332d4a4d87b586193ce6c0fca1a848
+Importing	elapsed: 6.0 s	total:   0.0 B	(0.0 B/s)	
+docker.io/library/zookeeper operator:rus	saved	
+application/vnd.oci.image.manifest.v1+json sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43
+Importing	elapsed: 6.4 s	total:   0.0 B	(0.0 B/s)	
+docker.io/library/zookeeper operator:rus	saved	
+docker.io/library/zookeeper:3.9.7       	saved	
+application/vnd.oci.image.manifest.v1+json sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43
+application/vnd.oci.image.manifest.v1+json sha256:cd25564e2ebfeb4ecc44a76fc2085dcb74332d4a4d87b586193ce6c0fca1a848
+Importing	elapsed: 6.4 s	total:   0.0 B	(0.0 B/s)	
+kubectl create namespace zookeeper-operator-system --dry-run=client -o yaml | kubectl apply -f -
+namespace/zookeeper-operator-system created
+/root/.workspace/middleware/zookeeper/zookeeper-operator/rust/target/native-linux-amd64/certtool bootstrap
+2026/12/11 15:42:47 INFO webhook serving certificate issued under the existing CA service=zookeeper-operator-webhook-service.zookeeper-operator-system.svc
+kubectl apply -k "/tmp/tmp.zKyozCaKF3/config/default"
+namespace/zookeeper-operator-system configured
+customresourcedefinition.apiextensions.k8s.io/zookeeperclusters.zookeeper.operator.io created
+serviceaccount/zookeeper-operator-manager created
+role.rbac.authorization.k8s.io/zookeeper-operator-leader-election created
+clusterrole.rbac.authorization.k8s.io/zookeeper-operator-manager created
+rolebinding.rbac.authorization.k8s.io/zookeeper-operator-manager created
+rolebinding.rbac.authorization.k8s.io/zookeeper-operator-leader-election created
+service/zookeeper-operator-metrics created
+service/zookeeper-operator-webhook-service created
+deployment.apps/zookeeper-operator created
+validatingwebhookconfiguration.admissionregistration.k8s.io/zookeeper-operator-validating-webhook-configuration created
+/root/.workspace/middleware/zookeeper/zookeeper-operator/rust/target/native-linux-amd64/certtool inject-ca
+2026/12/11 15:42:48 INFO webhook CA injected configuration=zookeeper-operator-validating-webhook-configuration
+kubectl -n zookeeper-operator-system rollout status deployment/zookeeper-operator --timeout=180s
+Waiting for deployment "zookeeper-operator" rollout to finish: 0 of 1 updated replicas are available...
+deployment "zookeeper-operator" successfully rolled out
+=== RUN   TestE2E
+Running Suite: ZooKeeper Operator E2E - /root/.workspace/middleware/zookeeper/zookeeper-operator/test/e2e
+=========================================================================================================
+Random Seed: [1m1796973322[0m
+
+Will run [1m1[0m of [1m20[0m specs
+[38;5;243m------------------------------[0m
+[0m[1m[BeforeSuite] [0m
+[38;5;243m/root/.workspace/middleware/zookeeper/zookeeper-operator/test/e2e/suite_test.go:62[0m
+  [1mSTEP:[0m waiting for the admission Service from the API server [38;5;243m@ 12/11/26 15:42:57.588[0m
+  [1mSTEP:[0m starting a client outside the ZooKeeper pods [38;5;243m@ 12/11/26 15:42:57.619[0m
+[38;5;10m[BeforeSuite] PASSED [2.292 seconds][0m
+[38;5;243m------------------------------[0m
+[0mMembership fault recovery [0m[1mresumes StatefulSet shrink after a committed member removal and loss of the leader[0m [38;5;204m[Serial, shrink-recovery][0m
+[38;5;243m/root/.workspace/middleware/zookeeper/zookeeper-operator/test/e2e/shrink_recovery_test.go:46[0m
+  [1mSTEP:[0m withholding the StatefulSet update after ZooKeeper receives the member change [38;5;243m@ 12/11/26 15:43:22.38[0m
+  2026-12-11T07:43:27.648983599Z committed membership [1,2] at version 100000019, StatefulSet remains at 3 replicas
+  [1mSTEP:[0m replacing the leader while the replica update remains blocked [38;5;243m@ 12/11/26 15:43:27.649[0m
+  2026-12-11T07:43:27.728388281Z deleting zookeeper-operator-6b999ff565-gqh9r_efda6800-29c4-4813-9b97-7846b559b8b5 after commit and before shrink
+  [1mSTEP:[0m resuming from the committed configuration without another reconfiguration [38;5;243m@ 12/11/26 15:43:46.986[0m
+  2026/12/11 07:43:25 recv loop terminated: failed to read from connection: EOF
+  2026/12/11 07:43:53 successful write/read cycles=90, max gap=1.28967703s, transient operation errors=0
+  2026-12-11T07:43:53.694031467Z StatefulSet reached 2 replicas, version 100000019 and 3 PVC UIDs preserved, read back 90
+[38;5;10m• [57.986 seconds][0m
+[38;5;243m------------------------------[0m
+[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m[38;5;14mS[0m
+
+[38;5;10m[1mRan 1 of 20 Specs in 60.278 seconds[0m
+[38;5;10m[1mSUCCESS![0m -- [38;5;10m[1m1 Passed[0m | [38;5;9m[1m0 Failed[0m | [38;5;11m[1m0 Pending[0m | [38;5;14m[1m19 Skipped[0m
+--- PASS: TestE2E (60.28s)
+PASS
+ok  	github.com/zookeeper-operator/zookeeper-operator/test/e2e	60.310s

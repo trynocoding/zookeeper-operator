@@ -1,0 +1,69 @@
+Creating cluster "zk-helm-2104549" ...
+ • Ensuring node image (kindest/node:v1.35.0) 🖼  ...
+ ✓ Ensuring node image (kindest/node:v1.35.0) 🖼
+ • Preparing nodes 📦   ...
+ ✓ Preparing nodes 📦 
+ • Writing configuration 📜  ...
+ ✓ Writing configuration 📜
+ • Starting control-plane 🕹️  ...
+ ✓ Starting control-plane 🕹️
+ • Installing CNI 🔌  ...
+ ✓ Installing CNI 🔌
+ • Installing StorageClass 💾  ...
+ ✓ Installing StorageClass 💾
+ • Waiting ≤ 2m0s for control-plane = Ready ⏳  ...
+ ✓ Waiting ≤ 2m0s for control-plane = Ready ⏳
+ • Ready after 16s 💚
+Set kubectl context to "kind-zk-helm-2104549"
+You can now use your cluster with:
+
+kubectl cluster-info --context kind-zk-helm-2104549 --kubeconfig /tmp/tmp.AnTM3pYOOG/kubeconfig
+
+Have a question, bug, or feature request? Let us know! https://kind.sigs.k8s.io/#community 🙂
+Image: "zookeeper-operator:rust-native-verified" with ID "sha256:9d444cb1a1820b8de5fd14f970fee022c5cda4595f2a043067acd33eb380dd8d" not yet present on node "zk-helm-2104549-control-plane", loading...
+Error: INSTALLATION FAILED: release webhook-qa failed, and has been uninstalled due to atomic being set: failed post-install: 1 error occurred:
+namespace/operator-qa labeled
+NAME: webhook-qa
+LAST DEPLOYED: Fri Dec 11 15:37:07 2026
+NAMESPACE: operator-qa
+STATUS: deployed
+REVISION: 1
+TEST SUITE: None
+Release "webhook-qa" has been upgraded. Happy Helming!
+NAME: webhook-qa
+LAST DEPLOYED: Fri Dec 11 15:37:23 2026
+NAMESPACE: operator-qa
+STATUS: deployed
+REVISION: 2
+TEST SUITE: None
+Rollback was a success! Happy Helming!
+Warning: tls: private key does not match public key
+2026-12-11T07:37:38Z injected mismatched webhook key
+2026-12-11T07:38:35Z pod/zk-webhook-qa-4ee34a04-manager-6c96dc45db-72xms rejected the mismatched serving key
+2026-12-11T07:38:35Z pod/zk-webhook-qa-4ee34a04-manager-6c96dc45db-b8pb2 rejected the mismatched serving key
+-----
+Certificate request self-signature ok
+subject=CN=zk-webhook-qa-4ee34a04-webhook.operator-qa.svc
+job.batch/renew-short created
+job.batch/renew-short condition met
+secret "zk-webhook-qa-4ee34a04-webhook-cert-ca" deleted
+secret/zk-webhook-qa-4ee34a04-webhook-cert-ca created
+job.batch/restored-signer created
+job.batch/restored-signer condition met
+Release "webhook-qa" has been upgraded. Happy Helming!
+NAME: webhook-qa
+LAST DEPLOYED: Fri Dec 11 15:41:01 2026
+NAMESPACE: operator-qa
+STATUS: deployed
+REVISION: 4
+TEST SUITE: None
+job.batch/overlapping-trust created
+job.batch/overlapping-trust condition met
+release "webhook-qa" uninstalled
+NAME: webhook-qa
+LAST DEPLOYED: Fri Dec 11 15:43:35 2026
+NAMESPACE: operator-qa
+STATUS: deployed
+REVISION: 1
+TEST SUITE: None
+Helm certificate lifecycle checks passed.
