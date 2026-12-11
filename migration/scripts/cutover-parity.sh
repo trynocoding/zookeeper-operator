@@ -55,6 +55,14 @@ cp -R config "$work/config"
 printf '\nimages:\n  - name: zookeeper-operator\n    newName: %s\n    newTag: %s\n' \
     "${GO_OPERATOR_IMAGE%:*}" "${GO_OPERATOR_IMAGE##*:}" >> "$work/config/default/kustomization.yaml"
 make deploy DEPLOY_CONFIG="$work/config/default"
+# Deployment readiness does not ensure the kube-proxy rules for the admission
+# Service exist yet, so wait for the API server to reach the webhook.
+for ((i=0;i<60;i++)); do
+    if kubectl apply --dry-run=server -f config/samples/zk_v1alpha1_zookeepercluster.yaml >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
 kubectl apply -f config/samples/zk_v1alpha1_zookeepercluster.yaml
 kubectl wait zk/zk --for=condition=Available --timeout=180s
 kubectl wait -l app.kubernetes.io/instance=zk pod --for=condition=Ready --timeout=180s
