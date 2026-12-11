@@ -10,7 +10,7 @@ registry="$cluster-registry"
 # kind forwards proxy variables to node containers. The test registry is local.
 export NO_PROXY="${NO_PROXY:-${no_proxy:-}},$registry,localhost,127.0.0.1"
 export no_proxy="$NO_PROXY"
-operator_image=zookeeper-operator:dev # matches config/manager/manager.yaml
+operator_image=${ZK_E2E_OPERATOR_IMAGE:-zookeeper-operator:dev}
 zk_tag=${ZK_TAG:-3.9.7}
 zk_image="zookeeper:$zk_tag"
 platform="linux/$(go env GOARCH)"
@@ -38,7 +38,9 @@ trap 'exit 143' TERM
 
 registry_password=$(openssl rand -hex 16)
 docker image inspect "$zk_image" >/dev/null 2>&1 || docker pull --platform "$platform" "$zk_image"
-make docker-build IMG="$operator_image"
+if [[ -z ${ZK_E2E_OPERATOR_IMAGE:-} ]]; then
+    make docker-build IMG="$operator_image"
+fi
 CGO_ENABLED=0 GOOS=linux go build -o "$work/client" ./test/e2e/client
 
 kind create cluster --name "$cluster" --image "${KIND_NODE_IMAGE:-kindest/node:v1.35.0}" --wait 120s --config - <<'YAML'
@@ -104,9 +106,20 @@ for node in $(kind get nodes --name "$cluster"); do
 done
 rm "$work/images.tar"
 
+if [[ $operator_image != zookeeper-operator:dev ]]; then
+    cp -R config "$work/config"
+    printf '\nimages:\n  - name: zookeeper-operator\n    newName: %s\n    newTag: %s\n' \
+        "${operator_image%:*}" "${operator_image##*:}" >> "$work/config/default/kustomization.yaml"
+    export DEPLOY_CONFIG="$work/config/default"
+fi
+if [[ -n ${ZK_E2E_CERTTOOL:-} ]]; then
+    export CERTTOOL="$ZK_E2E_CERTTOOL"
+fi
 make deploy
 export ZK_E2E_KUBECONFIG="$KUBECONFIG" ZK_E2E_PROBE="$work/client" ZK_E2E_REGISTRY="$registry_repo" ZK_TAG="$zk_tag"
 # Let Ginkgo time out first so it can report and run diagnostic/cleanup nodes.
 # The CI job also needs time to build, provision, and tear down the cluster.
-go test ./test/e2e -count=1 -v -timeout=36m -ginkgo.timeout=30m \
-    -ginkgo.fail-on-empty -ginkgo.label-filter="${E2E_LABEL_FILTER:-}"
+seed=()
+if [[ -n ${ZK_E2E_SEED:-} ]]; then seed=(-ginkgo.seed="$ZK_E2E_SEED"); fi
+go test ./test/e2e -count=1 -v -timeout=36m -ginkgo.timeout=30m -ginkgo.v \
+    -ginkgo.fail-on-empty -ginkgo.label-filter="${E2E_LABEL_FILTER:-}" "${seed[@]}"

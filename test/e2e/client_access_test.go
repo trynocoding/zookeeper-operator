@@ -133,7 +133,7 @@ var _ = Describe("Client access", Serial, func() {
 		newSecret := secret + "-renewed"
 		newCertificate := issue(newSecret, 3)
 		old := podUIDs(Default, ctx, name)
-		waitWriter := startWriter(ctx, endpoint, server)
+		waitWriter := startWriter(ctx, endpoint, "-ca", "/tmp/e2e-ca.crt", "-name", server)
 		Eventually(ctx, func(g Gomega, ctx context.Context) {
 			out, err := tlsProbe(ctx, "check")
 			g.Expect(err).NotTo(HaveOccurred())
@@ -215,13 +215,15 @@ func tlsIssuer(ctx context.Context, server string) func(string, int64) string {
 	}
 }
 
-func startWriter(ctx context.Context, endpoint, server string) func(context.Context) string {
+func startWriter(ctx context.Context, endpoint string, options ...string) func(context.Context) string {
 	GinkgoHelper()
+	_, err := kubectl(ctx, nil, "exec", clientPod, "--", "rm", "-f", "/tmp/stop-writer")
+	Expect(err).NotTo(HaveOccurred())
 	writerCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	cmd := probeCommand(writerCtx, endpoint, "-mode", "write", "-ca", "/tmp/e2e-ca.crt", "-name", server)
+	cmd := probeCommand(writerCtx, endpoint, append([]string{"-mode", "continuity"}, options...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Start()
+	err = cmd.Start()
 	if err != nil {
 		cancel()
 	}
@@ -258,6 +260,7 @@ func startWriter(ctx context.Context, endpoint, server string) func(context.Cont
 			Fail(ctx.Err().Error())
 		}
 		Expect(waitErr).NotTo(HaveOccurred(), stderr.String())
+		fmt.Fprintln(GinkgoWriter, strings.TrimSpace(stderr.String()))
 		return strings.TrimSpace(stdout.String())
 	}
 }

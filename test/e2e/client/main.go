@@ -27,7 +27,7 @@ func main() {
 	endpoint := flag.String("endpoint", "", "ZooKeeper host:port")
 	caFile := flag.String("ca", "", "PEM CA bundle for a TLS connection")
 	serverName := flag.String("name", "", "TLS server identity, if different from the endpoint host")
-	mode := flag.String("mode", "check", "session, init, check, write, reject, peer, http or tcp-closed")
+	mode := flag.String("mode", "check", "session, init, check, config, write, continuity, reject, peer, http or tcp-closed")
 	flag.Parse()
 
 	switch *mode {
@@ -113,8 +113,14 @@ func main() {
 			log.Fatalf("unexpected persisted value %q", value)
 		}
 		fmt.Println(string(value))
-	case "write":
-		writeWhileAvailable(conn)
+	case "config":
+		value, _, err := conn.Get("/zookeeper/config")
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Print(string(value))
+	case "write", "continuity":
+		writeWhileAvailable(conn, *mode == "continuity")
 	default:
 		log.Fatalf("unknown mode %q", *mode)
 	}
@@ -135,23 +141,38 @@ func getHTTP(url string) {
 	}
 }
 
-func writeWhileAvailable(conn *zk.Conn) {
+func writeWhileAvailable(conn *zk.Conn, readBack bool) {
 	deadline := time.Now().Add(4 * time.Minute)
 	lastWrite := time.Now()
-	writes := 0
+	writes, errors := 0, 0
+	var maxGap time.Duration
 	for time.Now().Before(deadline) {
-		_, err := conn.Set(testPath, []byte(strconv.Itoa(writes+1)), -1)
-		if gap := time.Since(lastWrite); gap > 20*time.Second {
+		value := strconv.Itoa(writes + 1)
+		_, err := conn.Set(testPath, []byte(value), -1)
+		if err == nil && readBack {
+			var actual []byte
+			actual, _, err = conn.Get(testPath)
+			if err == nil && string(actual) != value {
+				log.Fatalf("unexpected value after write: got %q, want %q", actual, value)
+			}
+		}
+		gap := time.Since(lastWrite)
+		if gap > 20*time.Second {
 			log.Fatalf("gap between successful writes exceeded 20s (%s): %v", gap, err)
 		}
 		if err == nil {
 			writes++
 			lastWrite = time.Now()
+			maxGap = max(maxGap, gap)
 			if _, err := os.Stat("/tmp/stop-writer"); err == nil {
+				if readBack {
+					log.Printf("successful write/read cycles=%d, max gap=%s, transient operation errors=%d", writes, maxGap, errors)
+				}
 				fmt.Println(writes)
 				return
 			}
 		} else {
+			errors++
 			log.Printf("transient write error: %v", err)
 		}
 		time.Sleep(300 * time.Millisecond)
