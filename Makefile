@@ -4,6 +4,8 @@ export GOTOOLCHAIN := go$(shell awk '$$1 == "go" { print $$2; exit }' go.mod)
 LOCALBIN ?= $(PWD)/bin
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 IMG ?= zookeeper-operator:dev
+DEPLOY_CONFIG ?= config/default
+CERTTOOL ?= go run ./cmd/certtool
 
 .PHONY: all
 all: build
@@ -68,6 +70,10 @@ chart-sync:
 docker-build:
 	docker build -t $(IMG) .
 
+.PHONY: docker-build-rust
+docker-build-rust:
+	docker build -f Dockerfile.rust -t $(IMG) .
+
 .PHONY: webhook-certs
 webhook-certs:
 	go run ./cmd/certtool renew --force
@@ -79,9 +85,9 @@ webhook-ca:
 .PHONY: deploy
 deploy:
 	kubectl create namespace zookeeper-operator-system --dry-run=client -o yaml | kubectl apply -f -
-	go run ./cmd/certtool bootstrap
-	kubectl apply -k config/default
-	go run ./cmd/certtool inject-ca
+	$(CERTTOOL) bootstrap
+	kubectl apply -k "$(DEPLOY_CONFIG)"
+	$(CERTTOOL) inject-ca
 	kubectl -n zookeeper-operator-system rollout status deployment/zookeeper-operator --timeout=180s
 
 .PHONY: undeploy

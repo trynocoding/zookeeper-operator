@@ -150,9 +150,33 @@ run_renew() {
 }
 pod_uids() { kubectl -n "$ns" get pods -l "$selector" -o json | jq -cer '[.items[].metadata.uid] | sort | select(length == 2)'; }
 
+# Confirm both replicas observe the bad projection and keep their loaded leaf.
+umask 077
+mkdir "$work/mismatch"
+printf '%s' "$first_ca" | base64 -d > "$work/mismatch/ca.crt"
+printf '%s' "$first_leaf" | base64 -d > "$work/mismatch/tls.crt"
+openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 -out "$work/mismatch/tls.key"
+before_bad=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+patch_serving "$work/mismatch"
+printf '%s injected mismatched webhook key\n' "$before_bad"
+for pod in $(kubectl -n "$ns" get pods -l "$selector" -o name); do
+  seen=false
+  for ((i=0;i<80;i++)); do
+    logs=$(kubectl -n "$ns" logs "$pod" --since-time="$before_bad")
+    if grep -Eq 'failed read certificate|unable to reload webhook TLS certificate' <<<"$logs"; then
+      seen=true
+      break
+    fi
+    sleep 2
+  done
+  [[ $seen == true ]] || { echo "$pod did not observe the mismatched certificate key" >&2; exit 1; }
+  printf '%s %s rejected the mismatched serving key\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$pod"
+done
+wait_served "$(serial < "$work/mismatch/tls.crt")"
+probe
+
 # Replace the leaf with a one-day test certificate under the original root,
 # then run the CronJob's exact template. No production test-time signing knob.
-umask 077
 mkdir "$work/short"
 printf '%s' "$first_ca" | base64 -d > "$work/short/ca.crt"
 secret_field "$signer" ca.key | base64 -d > "$work/short/ca.key"
@@ -180,7 +204,9 @@ run_renew restored-signer
 
 # Plan a new root, verify overlapping trust supports Helm and the CronJob,
 # then perform the cutover using the same sequence as the administrator runbook.
-go run ./cmd/certtool new-root --namespace "$ns" --service "$service" --out-dir "$work/replacement" \
+certtool=(go run ./cmd/certtool)
+if [[ -n ${HELM_TEST_CERTTOOL:-} ]]; then certtool=("$HELM_TEST_CERTTOOL"); fi
+"${certtool[@]}" new-root --namespace "$ns" --service "$service" --out-dir "$work/replacement" \
   --ca-validity-days=7300 --serving-validity-days=180 --renew-before-days=30
 { printf '%s' "$first_ca" | base64 -d; printf '\n'; tee /dev/null < "$work/replacement/ca.crt"; } > "$work/overlap.crt"
 patch_bundle "$work/overlap.crt"
