@@ -1,0 +1,3 @@
+# Approved 2026-12-11: metric families that only the Rust manager exports.
+# Each entry is matched by its exact "name type" pair.
+process_threads gauge

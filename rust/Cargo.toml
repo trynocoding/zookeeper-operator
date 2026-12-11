@@ -1,0 +1,20 @@
+[workspace]
+members = [
+    "crates/ensemble-config",
+    "crates/zk-api",
+    "crates/zk-build",
+    "crates/zk-controller",
+    "crates/zk-ensemble",
+    "crates/zk-kubernetes",
+    "crates/zk-pki",
+    "crates/zk-manager",
+]
+exclude = ["third_party/zookeeper-client"]
+resolver = "3"
+
+[patch.crates-io]
+zookeeper-client = { path = "third_party/zookeeper-client" }
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.96"

@@ -1,0 +1,262 @@
+baseline=72c79f06072c5118c3dc8f4135f995c7ebede824 toolchain=go1.27.4 api-server=v1.34.1
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.74s
+=== RUN   TestManagerParity
+=== RUN   TestManagerParity/cli/--help
+=== RUN   TestManagerParity/cli/-h
+=== RUN   TestManagerParity/cli/---leader-elect
+=== RUN   TestManagerParity/cli/--leader-elect=no
+=== RUN   TestManagerParity/cli/--kubeconfig
+=== RUN   TestManagerParity/cli/--webhook-port=08
+=== RUN   TestManagerParity/cli/--webhook-port=9999999999999999999999999
+=== RUN   TestManagerParity/cli/--zap-encoder=XML
+=== RUN   TestManagerParity/cli/--zap-log-level=0
+=== RUN   TestManagerParity/cli/--zap-stacktrace-level=debug
+=== RUN   TestManagerParity/cli/--zap-time-encoding=invalid
+=== RUN   TestManagerParity/cli/--version
+=== RUN   TestManagerParity/go
+=== RUN   TestManagerParity/go/valid
+=== RUN   TestManagerParity/go/long-name
+=== RUN   TestManagerParity/go/dns1035-name
+=== RUN   TestManagerParity/go/pull-secret-name
+=== RUN   TestManagerParity/go/tls-secret-name
+=== RUN   TestManagerParity/go/auth-secret-name
+=== RUN   TestManagerParity/go/admin-conflict
+=== RUN   TestManagerParity/go/metrics-conflict
+=== RUN   TestManagerParity/go/same-listener
+=== RUN   TestManagerParity/go/disabled-metrics
+=== RUN   TestManagerParity/go/reserved-extra
+=== RUN   TestManagerParity/go/invalid-four-letter-word
+=== RUN   TestManagerParity/go/invalid-purge
+=== RUN   TestManagerParity/go/jvm-whitespace
+=== RUN   TestManagerParity/go/metrics-integration
+=== RUN   TestManagerParity/go/pause-and-stop
+=== RUN   TestManagerParity/go/ephemeral-stop
+=== RUN   TestManagerParity/go/admin-service
+=== RUN   TestManagerParity/go/immutable-tls
+=== RUN   TestManagerParity/go/immutable-auth
+=== RUN   TestManagerParity/go/immutable-data-layout
+=== RUN   TestManagerParity/go/equivalent-data-size
+=== RUN   TestManagerParity/go/immutable-data-class
+=== RUN   TestManagerParity/go/immutable-log-layout
+=== RUN   TestManagerParity/go/unchanged-invalid-spec
+=== RUN   TestManagerParity/go/delete
+=== RUN   TestManagerParity/go/connect
+=== RUN   TestManagerParity/go/unknown-operation
+=== RUN   TestManagerParity/go/wrong-media
+=== RUN   TestManagerParity/go/empty
+=== RUN   TestManagerParity/rust
+=== RUN   TestManagerParity/rust/valid
+=== RUN   TestManagerParity/rust/long-name
+=== RUN   TestManagerParity/rust/dns1035-name
+=== RUN   TestManagerParity/rust/pull-secret-name
+=== RUN   TestManagerParity/rust/tls-secret-name
+=== RUN   TestManagerParity/rust/auth-secret-name
+=== RUN   TestManagerParity/rust/admin-conflict
+=== RUN   TestManagerParity/rust/metrics-conflict
+=== RUN   TestManagerParity/rust/same-listener
+=== RUN   TestManagerParity/rust/disabled-metrics
+=== RUN   TestManagerParity/rust/reserved-extra
+=== RUN   TestManagerParity/rust/invalid-four-letter-word
+=== RUN   TestManagerParity/rust/invalid-purge
+=== RUN   TestManagerParity/rust/jvm-whitespace
+=== RUN   TestManagerParity/rust/metrics-integration
+=== RUN   TestManagerParity/rust/pause-and-stop
+=== RUN   TestManagerParity/rust/ephemeral-stop
+=== RUN   TestManagerParity/rust/admin-service
+=== RUN   TestManagerParity/rust/immutable-tls
+=== RUN   TestManagerParity/rust/immutable-auth
+=== RUN   TestManagerParity/rust/immutable-data-layout
+=== RUN   TestManagerParity/rust/equivalent-data-size
+=== RUN   TestManagerParity/rust/immutable-data-class
+=== RUN   TestManagerParity/rust/immutable-log-layout
+=== RUN   TestManagerParity/rust/unchanged-invalid-spec
+=== RUN   TestManagerParity/rust/delete
+=== RUN   TestManagerParity/rust/connect
+=== RUN   TestManagerParity/rust/unknown-operation
+=== RUN   TestManagerParity/rust/wrong-media
+=== RUN   TestManagerParity/rust/empty
+=== RUN   TestManagerParity/compare
+=== RUN   TestManagerParity/compare/admission/ephemeral-stop
+=== RUN   TestManagerParity/compare/admission/delete
+=== RUN   TestManagerParity/compare/outside-scope
+=== RUN   TestManagerParity/compare/admission/valid
+=== RUN   TestManagerParity/compare/admission/invalid-purge
+=== RUN   TestManagerParity/compare/admission/equivalent-data-size
+=== RUN   TestManagerParity/compare/admission/immutable-data-class
+=== RUN   TestManagerParity/compare/admission/empty
+=== RUN   TestManagerParity/compare/finalized
+=== RUN   TestManagerParity/compare/probe/healthz
+=== RUN   TestManagerParity/compare/probe/readyz?verbose
+=== RUN   TestManagerParity/compare/probe/healthz?verbose&exclude=healthz
+=== RUN   TestManagerParity/compare/zookeeper_operator_webhook_ca_not_after_timestamp_seconds
+=== RUN   TestManagerParity/compare/zookeeper_operator_webhook_serving_cert_not_after_timestamp_seconds
+=== RUN   TestManagerParity/compare/admission/pull-secret-name
+=== RUN   TestManagerParity/compare/admission/immutable-log-layout
+=== RUN   TestManagerParity/compare/metrics/rest-get
+=== RUN   TestManagerParity/compare/admission/same-listener
+=== RUN   TestManagerParity/compare/admission/invalid-four-letter-word
+=== RUN   TestManagerParity/compare/admission/metrics-integration
+=== RUN   TestManagerParity/compare/foreground
+=== RUN   TestManagerParity/compare/metrics/webhook-samples
+=== RUN   TestManagerParity/compare/sigterm
+=== RUN   TestManagerParity/compare/admission/long-name
+=== RUN   TestManagerParity/compare/admission/jvm-whitespace
+=== RUN   TestManagerParity/compare/admission/immutable-tls
+=== RUN   TestManagerParity/compare/admission/immutable-data-layout
+=== RUN   TestManagerParity/compare/admission/unknown-operation
+=== RUN   TestManagerParity/compare/metrics/reconcile-samples
+=== RUN   TestManagerParity/compare/metrics/reconcile-success
+=== RUN   TestManagerParity/compare/metrics/webhook-http-200
+=== RUN   TestManagerParity/compare/probe/readyz
+=== RUN   TestManagerParity/compare/probe/readyz/webhook
+=== RUN   TestManagerParity/compare/admission/auth-secret-name
+=== RUN   TestManagerParity/compare/admission/metrics-conflict
+=== RUN   TestManagerParity/compare/admission/connect
+=== RUN   TestManagerParity/compare/metrics/webhook-in-flight
+=== RUN   TestManagerParity/compare/admission/tls-secret-name
+=== RUN   TestManagerParity/compare/admission/admin-conflict
+=== RUN   TestManagerParity/compare/admission/disabled-metrics
+=== RUN   TestManagerParity/compare/admission/reserved-extra
+=== RUN   TestManagerParity/compare/admission/pause-and-stop
+=== RUN   TestManagerParity/compare/admission/admin-service
+=== RUN   TestManagerParity/compare/admission/immutable-auth
+=== RUN   TestManagerParity/compare/fresh
+=== RUN   TestManagerParity/compare/probe/healthz/healthz
+=== RUN   TestManagerParity/compare/admission/dns1035-name
+=== RUN   TestManagerParity/compare/admission/unchanged-invalid-spec
+=== RUN   TestManagerParity/compare/admission/wrong-media
+=== RUN   TestManagerParity/compare/paused
+=== RUN   TestManagerParity/compare/metrics/process
+=== RUN   TestManagerParity/compare/metrics/reconcile-worker
+=== NAME  TestManagerParity/compare
+    manager_apiserver_test.go:94: CLI planned=12 runtime planned=52
+--- PASS: TestManagerParity (18.10s)
+    --- PASS: TestManagerParity/cli/--help (0.09s)
+    --- PASS: TestManagerParity/cli/-h (0.09s)
+    --- PASS: TestManagerParity/cli/---leader-elect (0.06s)
+    --- PASS: TestManagerParity/cli/--leader-elect=no (0.09s)
+    --- PASS: TestManagerParity/cli/--kubeconfig (0.09s)
+    --- PASS: TestManagerParity/cli/--webhook-port=08 (0.07s)
+    --- PASS: TestManagerParity/cli/--webhook-port=9999999999999999999999999 (0.13s)
+    --- PASS: TestManagerParity/cli/--zap-encoder=XML (0.07s)
+    --- PASS: TestManagerParity/cli/--zap-log-level=0 (0.13s)
+    --- PASS: TestManagerParity/cli/--zap-stacktrace-level=debug (0.08s)
+    --- PASS: TestManagerParity/cli/--zap-time-encoding=invalid (0.10s)
+    --- PASS: TestManagerParity/cli/--version (0.07s)
+    --- PASS: TestManagerParity/go (7.74s)
+        --- PASS: TestManagerParity/go/valid (0.00s)
+        --- PASS: TestManagerParity/go/long-name (0.00s)
+        --- PASS: TestManagerParity/go/dns1035-name (0.00s)
+        --- PASS: TestManagerParity/go/pull-secret-name (0.00s)
+        --- PASS: TestManagerParity/go/tls-secret-name (0.00s)
+        --- PASS: TestManagerParity/go/auth-secret-name (0.00s)
+        --- PASS: TestManagerParity/go/admin-conflict (0.01s)
+        --- PASS: TestManagerParity/go/metrics-conflict (0.00s)
+        --- PASS: TestManagerParity/go/same-listener (0.00s)
+        --- PASS: TestManagerParity/go/disabled-metrics (0.00s)
+        --- PASS: TestManagerParity/go/reserved-extra (0.00s)
+        --- PASS: TestManagerParity/go/invalid-four-letter-word (0.00s)
+        --- PASS: TestManagerParity/go/invalid-purge (0.00s)
+        --- PASS: TestManagerParity/go/jvm-whitespace (0.00s)
+        --- PASS: TestManagerParity/go/metrics-integration (0.00s)
+        --- PASS: TestManagerParity/go/pause-and-stop (0.00s)
+        --- PASS: TestManagerParity/go/ephemeral-stop (0.00s)
+        --- PASS: TestManagerParity/go/admin-service (0.00s)
+        --- PASS: TestManagerParity/go/immutable-tls (0.00s)
+        --- PASS: TestManagerParity/go/immutable-auth (0.00s)
+        --- PASS: TestManagerParity/go/immutable-data-layout (0.00s)
+        --- PASS: TestManagerParity/go/equivalent-data-size (0.00s)
+        --- PASS: TestManagerParity/go/immutable-data-class (0.00s)
+        --- PASS: TestManagerParity/go/immutable-log-layout (0.00s)
+        --- PASS: TestManagerParity/go/unchanged-invalid-spec (0.00s)
+        --- PASS: TestManagerParity/go/delete (0.00s)
+        --- PASS: TestManagerParity/go/connect (0.00s)
+        --- PASS: TestManagerParity/go/unknown-operation (0.00s)
+        --- PASS: TestManagerParity/go/wrong-media (0.00s)
+        --- PASS: TestManagerParity/go/empty (0.00s)
+    --- PASS: TestManagerParity/rust (9.28s)
+        --- PASS: TestManagerParity/rust/valid (0.02s)
+        --- PASS: TestManagerParity/rust/long-name (0.00s)
+        --- PASS: TestManagerParity/rust/dns1035-name (0.00s)
+        --- PASS: TestManagerParity/rust/pull-secret-name (0.00s)
+        --- PASS: TestManagerParity/rust/tls-secret-name (0.01s)
+        --- PASS: TestManagerParity/rust/auth-secret-name (0.00s)
+        --- PASS: TestManagerParity/rust/admin-conflict (0.00s)
+        --- PASS: TestManagerParity/rust/metrics-conflict (0.00s)
+        --- PASS: TestManagerParity/rust/same-listener (0.00s)
+        --- PASS: TestManagerParity/rust/disabled-metrics (0.00s)
+        --- PASS: TestManagerParity/rust/reserved-extra (0.00s)
+        --- PASS: TestManagerParity/rust/invalid-four-letter-word (0.00s)
+        --- PASS: TestManagerParity/rust/invalid-purge (0.01s)
+        --- PASS: TestManagerParity/rust/jvm-whitespace (0.01s)
+        --- PASS: TestManagerParity/rust/metrics-integration (0.00s)
+        --- PASS: TestManagerParity/rust/pause-and-stop (0.00s)
+        --- PASS: TestManagerParity/rust/ephemeral-stop (0.00s)
+        --- PASS: TestManagerParity/rust/admin-service (0.01s)
+        --- PASS: TestManagerParity/rust/immutable-tls (0.00s)
+        --- PASS: TestManagerParity/rust/immutable-auth (0.00s)
+        --- PASS: TestManagerParity/rust/immutable-data-layout (0.00s)
+        --- PASS: TestManagerParity/rust/equivalent-data-size (0.00s)
+        --- PASS: TestManagerParity/rust/immutable-data-class (0.00s)
+        --- PASS: TestManagerParity/rust/immutable-log-layout (0.00s)
+        --- PASS: TestManagerParity/rust/unchanged-invalid-spec (0.00s)
+        --- PASS: TestManagerParity/rust/delete (0.00s)
+        --- PASS: TestManagerParity/rust/connect (0.00s)
+        --- PASS: TestManagerParity/rust/unknown-operation (0.03s)
+        --- PASS: TestManagerParity/rust/wrong-media (0.00s)
+        --- PASS: TestManagerParity/rust/empty (0.00s)
+    --- PASS: TestManagerParity/compare (0.00s)
+        --- PASS: TestManagerParity/compare/admission/ephemeral-stop (0.00s)
+        --- PASS: TestManagerParity/compare/admission/delete (0.00s)
+        --- PASS: TestManagerParity/compare/outside-scope (0.00s)
+        --- PASS: TestManagerParity/compare/admission/valid (0.00s)
+        --- PASS: TestManagerParity/compare/admission/invalid-purge (0.00s)
+        --- PASS: TestManagerParity/compare/admission/equivalent-data-size (0.00s)
+        --- PASS: TestManagerParity/compare/admission/immutable-data-class (0.00s)
+        --- PASS: TestManagerParity/compare/admission/empty (0.00s)
+        --- PASS: TestManagerParity/compare/finalized (0.00s)
+        --- PASS: TestManagerParity/compare/probe/healthz (0.00s)
+        --- PASS: TestManagerParity/compare/probe/readyz?verbose (0.00s)
+        --- PASS: TestManagerParity/compare/probe/healthz?verbose&exclude=healthz (0.00s)
+        --- PASS: TestManagerParity/compare/zookeeper_operator_webhook_ca_not_after_timestamp_seconds (0.00s)
+        --- PASS: TestManagerParity/compare/zookeeper_operator_webhook_serving_cert_not_after_timestamp_seconds (0.00s)
+        --- PASS: TestManagerParity/compare/admission/pull-secret-name (0.00s)
+        --- PASS: TestManagerParity/compare/admission/immutable-log-layout (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/rest-get (0.00s)
+        --- PASS: TestManagerParity/compare/admission/same-listener (0.00s)
+        --- PASS: TestManagerParity/compare/admission/invalid-four-letter-word (0.00s)
+        --- PASS: TestManagerParity/compare/admission/metrics-integration (0.00s)
+        --- PASS: TestManagerParity/compare/foreground (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/webhook-samples (0.00s)
+        --- PASS: TestManagerParity/compare/sigterm (0.00s)
+        --- PASS: TestManagerParity/compare/admission/long-name (0.00s)
+        --- PASS: TestManagerParity/compare/admission/jvm-whitespace (0.00s)
+        --- PASS: TestManagerParity/compare/admission/immutable-tls (0.00s)
+        --- PASS: TestManagerParity/compare/admission/immutable-data-layout (0.00s)
+        --- PASS: TestManagerParity/compare/admission/unknown-operation (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/reconcile-samples (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/reconcile-success (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/webhook-http-200 (0.00s)
+        --- PASS: TestManagerParity/compare/probe/readyz (0.00s)
+        --- PASS: TestManagerParity/compare/probe/readyz/webhook (0.00s)
+        --- PASS: TestManagerParity/compare/admission/auth-secret-name (0.00s)
+        --- PASS: TestManagerParity/compare/admission/metrics-conflict (0.00s)
+        --- PASS: TestManagerParity/compare/admission/connect (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/webhook-in-flight (0.00s)
+        --- PASS: TestManagerParity/compare/admission/tls-secret-name (0.00s)
+        --- PASS: TestManagerParity/compare/admission/admin-conflict (0.00s)
+        --- PASS: TestManagerParity/compare/admission/disabled-metrics (0.00s)
+        --- PASS: TestManagerParity/compare/admission/reserved-extra (0.00s)
+        --- PASS: TestManagerParity/compare/admission/pause-and-stop (0.00s)
+        --- PASS: TestManagerParity/compare/admission/admin-service (0.00s)
+        --- PASS: TestManagerParity/compare/admission/immutable-auth (0.00s)
+        --- PASS: TestManagerParity/compare/fresh (0.00s)
+        --- PASS: TestManagerParity/compare/probe/healthz/healthz (0.00s)
+        --- PASS: TestManagerParity/compare/admission/dns1035-name (0.00s)
+        --- PASS: TestManagerParity/compare/admission/unchanged-invalid-spec (0.00s)
+        --- PASS: TestManagerParity/compare/admission/wrong-media (0.00s)
+        --- PASS: TestManagerParity/compare/paused (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/process (0.00s)
+        --- PASS: TestManagerParity/compare/metrics/reconcile-worker (0.00s)
+PASS
+ok  	github.com/zookeeper-operator/zookeeper-operator/migration/oracle	18.150s

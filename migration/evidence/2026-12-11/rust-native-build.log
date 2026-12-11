@@ -1,0 +1,382 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.05kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/rust:1.96.0-alpine
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [builder 1/6] FROM docker.io/library/rust:1.96.0-alpine@sha256:21126081ded07d9f48655d24d95f2f334ad502054d579f6b320c08d8a7227200
+#4 resolve docker.io/library/rust:1.96.0-alpine@sha256:21126081ded07d9f48655d24d95f2f334ad502054d579f6b320c08d8a7227200 0.0s done
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 113.78MB 0.8s done
+#5 DONE 0.8s
+
+#6 [builder 2/6] RUN apk add --no-cache build-base ca-certificates
+#6 CACHED
+
+#7 [builder 3/6] WORKDIR /src
+#7 CACHED
+
+#8 [builder 4/6] COPY rust/ .
+#8 DONE 0.1s
+
+#9 [builder 5/6] COPY cargo-registry/ /usr/local/cargo/registry/
+#9 DONE 0.4s
+
+#10 [builder 6/6] RUN cargo +1.96.0 build --release --locked -p zk-manager -p zk-pki     && strip /src/target/release/manager /src/target/release/certtool     && mkdir -p /rootfs/etc/ssl/certs /rootfs/home/nonroot /rootfs/tmp     && chmod 1777 /rootfs/tmp     && printf 'nonroot:x:65532:65532:nonroot:/home/nonroot:/sbin/nologin\n' > /rootfs/etc/passwd     && printf 'nonroot:x:65532:\n' > /rootfs/etc/group     && cp /etc/ssl/certs/ca-certificates.crt /rootfs/etc/ssl/certs/
+#10 3.271    Compiling proc-macro2 v1.0.107
+#10 3.273    Compiling unicode-ident v1.0.27
+#10 3.275    Compiling quote v1.0.47
+#10 3.275    Compiling libc v0.2.191
+#10 3.276    Compiling memchr v2.8.4
+#10 3.276    Compiling cfg-if v1.0.5
+#10 3.278    Compiling pin-project-lite v0.2.19
+#10 3.281    Compiling futures-core v0.3.34
+#10 3.540    Compiling once_cell v1.21.4
+#10 3.603    Compiling itoa v1.0.19
+#10 3.729    Compiling autocfg v1.5.1
+#10 3.798    Compiling bytes v1.12.2
+#10 4.229    Compiling serde_core v1.0.230
+#10 4.285    Compiling smallvec v1.16.6
+#10 4.301    Compiling log v0.4.35
+#10 4.914    Compiling futures-io v0.3.34
+#10 5.004    Compiling num-traits v0.2.19
+#10 5.160    Compiling slab v0.4.12
+#10 5.959    Compiling futures-sink v0.3.34
+#10 5.980    Compiling zmij v1.0.23
+#10 6.299    Compiling tracing-core v0.1.36
+#10 7.202    Compiling shlex v2.0.1
+#10 8.362    Compiling find-msvc-tools v0.1.17
+#10 8.572    Compiling syn v3.0.10
+#10 8.667    Compiling syn v2.0.119
+#10 9.002    Compiling errno v0.3.15
+#10 9.040    Compiling mio v1.2.5
+#10 9.330    Compiling signal-hook-registry v1.4.9
+#10 9.373    Compiling socket2 v0.6.5
+#10 10.09    Compiling cc v1.13.0
+#10 10.75    Compiling thiserror v2.0.21
+#10 10.82    Compiling serde_json v1.0.157
+#10 11.38    Compiling getrandom v0.2.17
+#10 11.41    Compiling futures-channel v0.3.34
+#10 12.05    Compiling serde v1.0.230
+#10 12.07    Compiling bitflags v2.13.2
+#10 12.73    Compiling rustversion v1.0.23
+#10 13.17    Compiling zeroize v1.9.2
+#10 13.81    Compiling http v1.6.0
+#10 13.85    Compiling futures-task v0.3.34
+#10 14.32    Compiling rustls-pki-types v1.16.0
+#10 14.37    Compiling untrusted v0.9.0
+#10 15.44    Compiling atomic-waker v1.1.2
+#10 15.79    Compiling stable_deref_trait v1.2.1
+#10 15.95    Compiling version_check v0.9.5
+#10 16.07    Compiling pest_stack_guard v1.0.1
+#10 16.54    Compiling percent-encoding v2.3.2
+#10 16.89    Compiling equivalent v1.0.3
+#10 17.06    Compiling http-body v1.1.0
+#10 17.15    Compiling ring v0.17.14
+#10 17.28    Compiling parking v2.2.1
+#10 17.43    Compiling sync_wrapper v1.0.3
+#10 17.64    Compiling tower-service v0.3.3
+#10 17.71    Compiling base64 v0.23.1
+#10 17.74    Compiling hashbrown v0.17.2
+#10 17.80    Compiling scopeguard v1.2.0
+#10 17.98    Compiling fnv v1.0.7
+#10 18.13    Compiling httparse v1.10.1
+#10 18.86    Compiling rustls v0.23.48
+#10 19.41    Compiling fastrand v2.5.0
+#10 19.96    Compiling jiff-core v0.1.8
+#10 20.06    Compiling base64 v0.22.1
+#10 20.21    Compiling indexmap v2.14.2
+#10 20.87    Compiling getrandom v0.4.4
+#10 21.30    Compiling try-lock v0.2.5
+#10 21.38    Compiling k8s-openapi v0.29.0
+#10 21.42    Compiling subtle v2.6.1
+#10 21.67    Compiling synstructure v0.14.0
+#10 22.24    Compiling want v0.3.2
+#10 22.92    Compiling jiff v0.2.46
+#10 23.30    Compiling event-listener v5.4.2
+#10 24.14    Compiling zerocopy v0.8.66
+#10 24.18    Compiling httpdate v1.0.3
+#10 25.03    Compiling event-listener-strategy v0.5.4
+#10 25.26    Compiling form_urlencoded v1.2.3
+#10 25.49    Compiling ahash v0.8.17
+#10 25.71    Compiling num-integer v0.1.47
+#10 25.78    Compiling litemap v0.8.3
+#10 25.88    Compiling linkme-impl v0.3.38
+#10 25.98    Compiling tracing-attributes v0.1.31
+#10 26.20    Compiling tokio-macros v2.7.2
+#10 26.27    Compiling displaydoc v0.2.7
+#10 26.30    Compiling thiserror-impl v2.0.21
+#10 26.37    Compiling serde_derive v1.0.230
+#10 27.26    Compiling zerofrom-derive v0.1.8
+#10 28.19    Compiling tokio v1.54.1
+#10 28.31    Compiling futures-macro v0.3.34
+#10 30.24    Compiling tracing v0.1.44
+#10 30.24    Compiling yoke-derive v0.8.4
+#10 30.92    Compiling futures-util v0.3.34
+#10 31.16    Compiling zerofrom v0.1.8
+#10 31.42    Compiling zerovec-derive v0.11.7
+#10 31.73    Compiling utf_types v1.0.0
+#10 32.33    Compiling writeable v0.6.4
+#10 33.47    Compiling tower-layer v0.3.3
+#10 34.28    Compiling yoke v0.8.4
+#10 34.74    Compiling zerovec v0.11.9
+#10 34.76    Compiling ucd-trie v0.1.8
+#10 35.26    Compiling ipnet v2.12.2
+#10 36.10    Compiling pest v2.9.7
+#10 37.05    Compiling tinystr v0.8.5
+#10 37.50    Compiling icu_locale_core v2.4.0
+#10 38.83    Compiling potential_utf v0.1.6
+#10 39.06    Compiling zerotrie v0.2.5
+#10 39.07    Compiling utf8_iter v1.1.0
+#10 39.35    Compiling num-bigint v0.4.8
+#10 40.53    Compiling encoding_rs v0.8.44
+#10 40.77    Compiling typenum v1.20.1
+#10 43.06    Compiling tokio-util v0.7.20
+#10 46.55    Compiling rustls-webpki v0.103.17
+#10 46.96    Compiling h2 v0.4.21
+#10 51.94    Compiling tower v0.5.3
+#10 52.00    Compiling num-conv v0.2.2
+#10 52.39    Compiling time-core v0.1.9
+#10 52.64    Compiling icu_properties_data v2.4.0
+#10 53.00    Compiling allocator-api2 v0.2.22
+#10 53.06    Compiling icu_normalizer_data v2.4.0
+#10 53.36    Compiling crossbeam-utils v0.8.23
+#10 54.15    Compiling linkme v0.3.38
+#10 54.22    Compiling time-macros v0.2.32
+#10 54.64    Compiling hybrid-array v0.4.16
+#10 55.12    Compiling icu_provider v2.4.0
+#10 56.56    Compiling futures-executor v0.3.34
+#10 57.19    Compiling icu_collections v2.4.0
+#10 57.32    Compiling pest_meta v2.9.7
+#10 57.64    Compiling aho-corasick v1.1.5
+#10 57.73    Compiling regex-syntax v0.8.12
+#10 59.47    Compiling minimal-lexical v0.2.1
+#10 60.73    Compiling hyper v1.13.1
+#10 62.34    Compiling num_threads v0.1.8
+#10 62.76    Compiling powerfmt v0.2.1
+#10 63.12    Compiling multiversion_no_op v1.0.0
+#10 63.50    Compiling syn v1.0.109
+#10 63.61    Compiling deranged v0.5.9
+#10 64.44    Compiling simdutf8 v0.1.5
+#10 65.27    Compiling core_detect v1.0.0
+#10 65.77    Compiling hyper-util v0.1.22
+#10 67.91    Compiling time v0.3.55
+#10 75.70    Compiling regex-automata v0.4.19
+#10 75.98    Compiling nom v7.1.3
+#10 76.46    Compiling pest_generator v2.9.7
+#10 78.77    Compiling futures v0.3.34
+#10 79.78    Compiling jsonptr v0.7.1
+#10 80.56    Compiling derive_more-impl v2.1.1
+#10 82.99    Compiling synstructure v0.13.2
+#10 83.50    Compiling http-body-util v0.1.5
+#10 84.19    Compiling ordered-float v2.10.1
+#10 84.30    Compiling openssl-probe v0.2.2
+#10 84.64    Compiling either v1.19.0
+#10 84.97    Compiling rustix v1.1.6
+#10 85.06    Compiling unicode-width v0.2.3
+#10 85.32    Compiling anstyle v1.0.15
+#10 85.48    Compiling cpufeatures v0.3.2
+#10 86.21    Compiling arraydeque v0.5.1
+#10 86.32    Compiling annotate-snippets v0.12.18
+#10 86.99    Compiling granit-parser v2.2.0
+#10 90.68    Compiling serde-value v0.7.0
+#10 91.58    Compiling asn1-rs-derive v0.6.0
+#10 92.60    Compiling rustls-native-certs v0.8.5
+#10 92.96    Compiling derive_more v2.1.1
+#10 93.10    Compiling regex v1.13.2
+#10 93.37    Compiling rusticata-macros v4.1.0
+#10 93.65    Compiling json-patch v4.2.0
+#10 93.95    Compiling concurrent-queue v2.5.0
+#10 94.47    Compiling icu_properties v2.4.0
+#10 95.46    Compiling icu_normalizer v2.4.0
+#10 97.35    Compiling pest_derive v2.9.7
+#10 98.26    Compiling encoding_rs_io v0.1.8
+#10 98.64    Compiling tokio-rustls v0.26.6
+#10 98.73    Compiling block-buffer v0.12.2
+#10 99.10    Compiling crypto-common v0.2.2
+#10 99.71    Compiling enum-ordinalize-derive v4.4.2
+#10 100.6    Compiling asn1-rs-impl v0.2.0
+#10 101.6    Compiling pem v4.0.0
+#10 101.6    Compiling unicode-properties v0.1.4
+#10 102.2    Compiling const-oid v0.10.3
+#10 103.1    Compiling mime v0.3.18
+#10 103.4    Compiling linux-raw-sys v0.12.1
+#10 104.0    Compiling toml_datetime v0.6.11
+#10 104.3    Compiling nohash-hasher v0.2.0
+#10 104.3    Compiling winnow v0.5.40
+#10 104.4    Compiling lazy_static v1.5.1
+#10 104.5    Compiling serde-saphyr v2.2.0
+#10 104.6    Compiling tower-http v0.7.1
+#10 105.8    Compiling digest v0.11.3
+#10 106.1    Compiling ensemble-config v0.1.0 (/src/crates/ensemble-config)
+#10 108.0    Compiling asn1-rs v0.7.2
+#10 108.3    Compiling enum-ordinalize v4.4.2
+#10 108.4    Compiling hyper-rustls v0.27.10
+#10 108.9    Compiling toml_edit v0.19.15
+#10 109.2    Compiling jsonpath-rust v1.0.13
+#10 115.0    Compiling idna_adapter v1.2.2
+#10 115.3    Compiling kube-core v5.3.0
+#10 116.7    Compiling rustls-platform-verifier v0.7.1
+#10 117.3    Compiling spawns-core v1.1.2
+#10 118.0    Compiling hyper-timeout v0.5.2
+#10 118.4    Compiling pin-project-internal v1.2.0
+#10 118.4    Compiling async-stream-impl v0.3.6
+#10 118.9    Compiling futures-lite v2.7.0
+#10 119.8    Compiling lock_api v0.5.0
+#10 120.6    Compiling ahash v0.7.9
+#10 121.2    Compiling secrecy v0.10.3
+#10 121.3    Compiling parking_lot_core v0.10.0
+#10 121.6    Compiling async-io v2.6.0
+#10 122.0    Compiling foldhash v0.2.0
+#10 122.0    Compiling unicode-segmentation v1.14.0
+#10 122.2    Compiling oid-registry v0.8.1
+#10 122.5    Compiling hex v0.4.3
+#10 123.1    Compiling heck v0.3.3
+#10 123.2    Compiling hashbrown v0.16.1
+#10 123.4    Compiling proc-macro-crate v1.3.1
+#10 123.6    Compiling parking_lot v0.13.0
+#10 124.4    Compiling kube-client v5.3.0
+#10 125.6    Compiling pin-project v1.2.0
+#10 125.8    Compiling polling v3.12.0
+#10 125.8    Compiling async-stream v0.3.6
+#10 126.2    Compiling spawns-compat v0.2.2
+#10 126.5    Compiling idna v1.1.0
+#10 127.3    Compiling educe v0.8.2
+#10 128.9    Compiling async-channel v2.5.0
+#10 129.5    Compiling backon v1.7.0
+#10 130.4    Compiling async-select-proc-macros v0.3.0
+#10 131.6    Compiling async-broadcast v0.7.2
+#10 131.8    Compiling piper v0.2.5
+#10 132.3    Compiling rustls-pemfile v2.2.0
+#10 132.6    Compiling hostname v0.4.2
+#10 132.6    Compiling async-task v4.8.0
+#10 132.9    Compiling unicode-xid v0.2.6
+#10 133.0    Compiling thiserror v1.0.69
+#10 133.1    Compiling konst_macro_rules v0.2.19
+#10 133.1    Compiling const_format_proc_macros v0.2.37
+#10 133.3    Compiling blocking v1.7.0
+#10 133.5    Compiling konst v0.2.20
+#10 133.9    Compiling async-select v0.3.0
+#10 134.0    Compiling url v2.5.9
+#10 134.7    Compiling spawns v0.2.6
+#10 135.3    Compiling num_enum_derive v0.5.11
+#10 135.5    Compiling strum_macros v0.23.1
+#10 137.4    Compiling kube-runtime v5.3.0
+#10 139.0    Compiling sha2 v0.11.3
+#10 139.7    Compiling der-parser v10.0.0
+#10 139.7    Compiling zk-api v0.1.0 (/src/crates/zk-api)
+#10 141.0    Compiling hashbrown v0.14.5
+#10 141.9    Compiling thiserror-impl v1.0.69
+#10 142.7    Compiling castaway v0.2.4
+#10 143.1    Compiling parking_lot_core v0.9.12
+#10 143.2    Compiling data-encoding v2.11.1
+#10 143.5    Compiling asyncs-sync v0.4.0
+#10 143.8    Compiling rustix v0.38.44
+#10 144.5    Compiling ryu v1.0.23
+#10 144.6    Compiling asyncs v0.4.0
+#10 144.7    Compiling x509-parser v0.18.1
+#10 144.7    Compiling compact_str v0.4.1
+#10 145.2    Compiling zk-build v0.1.0 (/src/crates/zk-build)
+#10 145.5    Compiling hashlink v0.8.4
+#10 146.1    Compiling kube v5.3.0
+#10 146.2    Compiling strum v0.23.0
+#10 146.3    Compiling num_enum v0.5.11
+#10 146.3    Compiling tower-http v0.6.11
+#10 146.4    Compiling async-net v2.0.0
+#10 146.5    Compiling hashbrown v0.12.3
+#10 148.1    Compiling const_format v0.2.37
+#10 148.1    Compiling rsasl v2.3.1
+#10 149.2    Compiling yasna v0.6.0
+#10 149.4    Compiling futures-rustls v0.26.0
+#10 149.5    Compiling derive-where v1.7.0
+#10 150.0    Compiling uuid v1.29.3
+#10 151.2    Compiling procfs v0.17.0
+#10 151.5    Compiling static_assertions v1.1.0
+#10 151.5    Compiling md5 v0.7.0
+#10 151.8    Compiling linux-raw-sys v0.4.15
+#10 152.0    Compiling ignore-result v0.2.0
+#10 152.2    Compiling rcgen v0.14.12
+#10 152.2    Compiling reqwest v0.13.5
+#10 153.0    Compiling zookeeper-client v0.11.3 (/src/third_party/zookeeper-client)
+#10 153.5    Compiling zk-controller v0.1.0 (/src/crates/zk-controller)
+#10 164.4    Compiling procfs-core v0.17.0
+#10 164.7    Compiling sha1 v0.11.0
+#10 167.0    Compiling lock_api v0.4.14
+#10 167.7    Compiling prometheus v0.14.0
+#10 167.8    Compiling parking_lot v0.12.5
+#10 168.0    Compiling zk-ensemble v0.1.0 (/src/crates/zk-ensemble)
+#10 169.5    Compiling zk-pki v0.1.0 (/src/crates/zk-pki)
+#10 170.0    Compiling sharded-slab v0.1.7
+#10 170.7    Compiling tracing-serde v0.2.0
+#10 171.0    Compiling tracing-log v0.2.0
+#10 171.6    Compiling thread_local v1.1.10
+#10 172.0    Compiling nu-ansi-term v0.50.3
+#10 172.4    Compiling zk-kubernetes v0.1.0 (/src/crates/zk-kubernetes)
+#10 173.7    Compiling tracing-subscriber v0.3.23
+#10 191.2    Compiling zk-manager v0.1.0 (/src/crates/zk-manager)
+#10 485.9     Finished `release` profile [optimized] target(s) in 8m 05s
+#10 DONE 486.1s
+
+#11 [stage-1 1/3] COPY --from=builder /rootfs/ /
+#11 CACHED
+
+#12 [stage-1 2/3] COPY --from=builder /src/target/release/manager /manager
+#12 DONE 0.0s
+
+#13 [stage-1 3/3] COPY --from=builder /src/target/release/certtool /certtool
+#13 DONE 0.0s
+
+#14 exporting to image
+#14 exporting layers
+#14 exporting layers 1.6s done
+#14 exporting manifest sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43
+#14 exporting manifest sha256:e4f972569919144b5869308ed1c9a0a8fc6d09d4e84e7335c8782a613fa56a43 done
+#14 exporting config sha256:28e656201a1e34d2d6ef65d5dca8153a653ef4738333a1b6c5144ab80d49cc33 done
+#14 exporting attestation manifest sha256:59f4e069dd507fc92970f774233a2df3a9f72e4060cf4984e714a75525c9aee1 0.0s done
+#14 exporting manifest list sha256:9d444cb1a1820b8de5fd14f970fee022c5cda4595f2a043067acd33eb380dd8d done
+#14 naming to docker.io/library/zookeeper-operator:rust-native-verified done
+#14 unpacking to docker.io/library/zookeeper-operator:rust-native-verified
+#14 unpacking to docker.io/library/zookeeper-operator:rust-native-verified 0.3s done
+#14 DONE 2.0s
+Usage of /manager:
+  -cluster-domain string
+    	Kubernetes cluster DNS domain. (default "cluster.local")
+  -health-probe-bind-address string
+    	The address the health probe endpoint binds to. (default ":8081")
+  -kubeconfig string
+    	Paths to a kubeconfig. Only required if out-of-cluster.
+  -leader-elect
+    	Enable leader election for controller manager. (default true)
+  -metrics-bind-address string
+    	The address the metrics endpoint binds to. (default ":8080")
+  -watch-namespace string
+    	Namespace to watch. Empty means all namespaces.
+  -webhook-cert-dir string
+    	Directory containing the webhook TLS certificate and key. (default "/tmp/k8s-webhook-server/serving-certs")
+  -webhook-port int
+    	Port the validating webhook server listens on. (default 9443)
+  -zap-devel
+    	Development Mode defaults(encoder=consoleEncoder,logLevel=Debug,stackTraceLevel=Warn). Production Mode defaults(encoder=jsonEncoder,logLevel=Info,stackTraceLevel=Error)
+  -zap-encoder value
+    	Zap log encoding (one of 'json' or 'console')
+  -zap-log-level value
+    	Zap Level to configure the verbosity of logging. Can be one of 'debug', 'info', 'error', 'panic'or any integer value > 0 which corresponds to custom debug levels of increasing verbosity
+  -zap-stacktrace-level value
+    	Zap Level at and above which stacktraces are captured (one of 'info', 'error', 'panic').
+  -zap-time-encoding value
+    	Zap time encoding (one of 'epoch', 'millis', 'nano', 'iso8601', 'rfc3339' or 'rfc3339nano'). Defaults to 'epoch'.
+certtool dev (unknown, unknown)
+sha256:9d444cb1a1820b8de5fd14f970fee022c5cda4595f2a043067acd33eb380dd8d 65532:65532
+rust/target/native-linux-amd64/manager:  ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, BuildID[sha1]=27dcfdb7df8da9d3a0e0ef7ea2d04257610f51c4, stripped
+rust/target/native-linux-amd64/certtool: ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV), static-pie linked, BuildID[sha1]=d8504df90a7fd9f3e75727d4cdab7fac62882faa, stripped
+5fbd4ef7d7f363b3baa2ceee2942fad10ee4246201f0a0a3e1f607c36c679c02  rust/target/native-linux-amd64/manager
+62b130148832d170227149e84a22c3e7075d0be73302b4dcf4c995adcf2aabb7  rust/target/native-linux-amd64/certtool
