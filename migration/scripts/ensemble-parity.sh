@@ -9,6 +9,7 @@ export GOTOOLCHAIN=go1.27.4 GOENV=off GOWORK=off GOFLAGS= CGO_ENABLED=0
 work=$(mktemp -d)
 export ZK_USERNAME=parity ZK_PASSWORD=parity-fixture-only ZK_SERVER_NAME=zk-parity.test
 network=
+ensemble_dir=
 proxy=
 fault_trace=
 nodes=()
@@ -26,6 +27,15 @@ cleanup_ensemble() {
     if [[ -n $network ]]; then
         docker network rm "$network" >/dev/null 2>&1 || true
         network=
+    fi
+    if [[ -d $ensemble_dir ]]; then
+        # The image entrypoint gives /data to the zookeeper user before it
+        # starts the server, which leaves files a non-root caller cannot delete.
+        # That user removes its own files and the caller removes the rest.
+        docker run --rm --network none --user 1000:1000 -v "$ensemble_dir:/target" \
+            --entrypoint /bin/sh "$image" -c 'find /target -uid 1000 -depth -delete || true' \
+            >/dev/null 2>&1 || true
+        ensemble_dir=
     fi
 }
 cleanup() {
@@ -79,6 +89,7 @@ run_ensemble() {
     local result="$work/$implementation-$auth.out"
     local endpoints=() ips=()
     network="$prefix"
+    ensemble_dir="$work/$prefix"
     docker network create "$network" >/dev/null
     unset ZK_CA_FILE ZK_FAULT_ENDPOINT ZK_REMOVE_ID
     if [[ $auth == sasl-tls ]]; then
