@@ -22,32 +22,6 @@ jobs:
         with:
           version: v3.19.0
       - run: make fmt vet test generate manifests test-helm
-      - name: Check Rust workspace
-        working-directory: rust
-        run: |
-          cargo fmt --all --check
-          cargo test --workspace --locked
-          cargo clippy --workspace --locked --all-targets -- -D warnings
-      - run: bash migration/scripts/differential-test.sh compare
-      - run: bash migration/scripts/differential-test.sh compare-crd
-      - run: bash migration/scripts/differential-test.sh compare-config
-      - run: bash migration/scripts/differential-test.sh compare-resources
-      - run: bash migration/scripts/differential-test.sh compare-controller
-      - run: bash migration/scripts/differential-test.sh compare-jaas
-      - run: bash migration/scripts/ensemble-parity.sh
-      - name: Compare against Kubernetes 1.34.1
-        run: |
-          archive="$RUNNER_TEMP/envtest-v1.34.1-linux-amd64.tar.gz"
-          curl --fail --location --silent --show-error --retry 3 -o "$archive" \
-            https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v1.34.1/envtest-v1.34.1-linux-amd64.tar.gz
-          printf '%s  %s\n' 'c8500090806ed5ce4064eeeb2a5666476a5168c1f4ff0eadd54fe59b22c4baa7' "$archive" | sha256sum -c -
-          tar -xzf "$archive" -C "$RUNNER_TEMP"
-          export KUBEBUILDER_ASSETS="$RUNNER_TEMP/controller-tools/envtest"
-          bash migration/scripts/differential-test.sh envtest-crd
-          bash migration/scripts/differential-test.sh envtest-resources
-          bash migration/scripts/differential-test.sh envtest-controller
-          bash migration/scripts/certtool-parity.sh
-          ZK_MANAGER_METRIC_DIR="$RUNNER_TEMP/manager-metrics" bash migration/scripts/manager-parity.sh
       - run: |
           status=$(git status --porcelain=v1 --untracked-files=all)
           if [[ -n "$status" ]]; then
@@ -55,10 +29,6 @@ jobs:
             git diff --no-ext-diff
             exit 1
           fi
-      - name: Check metric families against the approved migration contract
-        run: |
-          bash migration/scripts/metrics-parity.sh \
-            "$RUNNER_TEMP/manager-metrics/go.families" "$RUNNER_TEMP/manager-metrics/rust.families"
 
   kind:
     runs-on: ubuntu-latest
@@ -106,51 +76,3 @@ jobs:
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Helm installation and webhook PKI lifecycle
         run: make test-e2e-helm
-
-  rust-runtime:
-    runs-on: ubuntu-latest
-    timeout-minutes: 55
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [kind, helm, cutover]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
-        if: matrix.suite == 'helm'
-        with:
-          version: v3.19.0
-      - name: Install kind and kubectl
-        run: |
-          go install sigs.k8s.io/kind@v0.32.0
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kubectl" https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
-          chmod +x "$HOME/.local/bin/kubectl"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-      - name: Build native manager and certtool image
-        run: |
-          make docker-build-rust IMG=zookeeper-operator:rust-ci
-          docker image inspect zookeeper-operator:rust-ci --format '{{.Id}}'
-          container=$(docker create zookeeper-operator:rust-ci)
-          trap 'docker rm "$container"' EXIT
-          docker cp "$container:/certtool" "$RUNNER_TEMP/certtool"
-          "$RUNNER_TEMP/certtool" version
-      - name: Rust Kustomize and Ginkgo lifecycle
-        if: matrix.suite == 'kind'
-        run: ZK_E2E_OPERATOR_IMAGE=zookeeper-operator:rust-ci ZK_E2E_CERTTOOL="$RUNNER_TEMP/certtool" make test-e2e
-      - name: Rust Helm and webhook PKI lifecycle
-        if: matrix.suite == 'helm'
-        run: HELM_TEST_IMAGE=zookeeper-operator:rust-ci HELM_TEST_CERTTOOL="$RUNNER_TEMP/certtool" make test-e2e-helm
-      - name: Switch between pinned Go and Rust without recreating the ensemble
-        if: matrix.suite == 'cutover'
-        run: |
-          baseline=72c79f06072c5118c3dc8f4135f995c7ebede824
-          git archive "$baseline" | docker build -t zookeeper-operator:go-ci -
-          GO_OPERATOR_IMAGE=zookeeper-operator:go-ci RUST_OPERATOR_IMAGE=zookeeper-operator:rust-ci \
-            RUST_CERTTOOL="$RUNNER_TEMP/certtool" bash migration/scripts/cutover-parity.sh

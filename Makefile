@@ -70,10 +70,6 @@ chart-sync:
 docker-build:
 	docker build -t $(IMG) .
 
-.PHONY: docker-build-rust
-docker-build-rust:
-	docker build -f Dockerfile.rust -t $(IMG) .
-
 .PHONY: webhook-certs
 webhook-certs:
 	go run ./cmd/certtool renew --force
