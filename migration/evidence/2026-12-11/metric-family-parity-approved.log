@@ -1,4 +1,0 @@
-go=168 rust=21 matched=20 waived=148 missing=0 extra=0 extra_approved=1
-
-Approved additional metric families in Rust
-process_threads gauge
