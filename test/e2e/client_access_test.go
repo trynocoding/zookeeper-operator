@@ -263,10 +263,15 @@ func tlsIssuer(ctx context.Context, server string) func(string, int64) string {
 
 func startWriter(ctx context.Context, endpoint string, options ...string) func(context.Context) string {
 	GinkgoHelper()
+	return startWriterMode(ctx, endpoint, "continuity", 10*time.Minute, options...)
+}
+
+func startWriterMode(ctx context.Context, endpoint, mode string, timeout time.Duration, options ...string) func(context.Context) string {
+	GinkgoHelper()
 	_, err := kubectl(ctx, nil, "exec", clientPod, "--", "rm", "-f", "/tmp/stop-writer")
 	Expect(err).NotTo(HaveOccurred())
-	writerCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	cmd := probeCommand(writerCtx, endpoint, append([]string{"-mode", "continuity"}, options...)...)
+	writerCtx, cancel := context.WithTimeout(ctx, timeout+time.Minute)
+	cmd := probeCommand(writerCtx, endpoint, append([]string{"-mode", mode, "-writer-timeout", timeout.String()}, options...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Start()

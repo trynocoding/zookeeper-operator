@@ -929,7 +929,7 @@ func (r *ClusterReconciler) endpoints(pods []corev1.Pod, clientPort int32) []str
 	// name for a pod that the StatefulSet has not created yet makes the whole connect
 	// attempt fail, which is exactly the window a scale-up operates in.
 	for _, pod := range pods {
-		if pod.Status.PodIP != "" {
+		if pod.DeletionTimestamp == nil && pod.Status.PodIP != "" {
 			add(net.JoinHostPort(pod.Status.PodIP, strconv.Itoa(int(clientPort))))
 		}
 	}

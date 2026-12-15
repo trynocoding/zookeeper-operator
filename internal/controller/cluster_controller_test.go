@@ -71,3 +71,19 @@ func TestSettleOperationClearsRecoveredFailure(t *testing.T) {
 		t.Fatalf("completed operation changed: %+v", completed)
 	}
 }
+
+func TestEndpointsExcludeTerminatingButKeepStartingPods(t *testing.T) {
+	now := metav1.Now()
+	pods := []corev1.Pod{
+		{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now}, Status: corev1.PodStatus{PodIP: "10.0.0.1"}},
+		{},
+		{Status: corev1.PodStatus{PodIP: "2001:db8::2"}},
+	}
+	r := &ClusterReconciler{}
+	if got := r.endpoints(pods, 2181); len(got) != 1 || got[0] != "[2001:db8::2]:2181" {
+		t.Fatalf("endpoints = %v", got)
+	}
+	if got := r.endpoints(pods[:2], 2181); len(got) != 0 {
+		t.Fatalf("unexpected fallback: %v", got)
+	}
+}

@@ -1403,14 +1403,21 @@ spec:
                     description: NodeSelector restricts the nodes the pods can run
                       on.
                     type: object
+                  preStopDelaySeconds:
+                    default: 5
+                    description: |-
+                      PreStopDelaySeconds delays termination to allow Service routing updates.
+                      Set to zero to disable. Must be less than terminationGracePeriodSeconds.
+                    format: int64
+                    minimum: 0
+                    type: integer
                   priorityClassName:
                     description: PriorityClassName is the pod priority class.
                     type: string
                   terminationGracePeriodSeconds:
                     default: 60
-                    description: |-
-                      TerminationGracePeriodSeconds is the pod termination grace period. Nil or 0
-                      uses the default of 60; values below 1 are rejected by the CRD.
+                    description: TerminationGracePeriodSeconds includes the preStop
+                      delay and application shutdown.
                     format: int64
                     minimum: 1
                     type: integer

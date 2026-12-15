@@ -359,7 +359,8 @@ func testTypedClientPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 				Metrics:        v1alpha1.MetricsSpec{Enabled: boolPtr(false)},
 				MaxClientCnxns: int32Ptr(0),
 			},
-			Discovery: v1alpha1.DiscoverySpec{Enabled: boolPtr(false)},
+			Scheduling: v1alpha1.SchedulingSpec{PreStopDelaySeconds: int64Ptr(0)},
+			Discovery:  v1alpha1.DiscoverySpec{Enabled: boolPtr(false)},
 			Storage: v1alpha1.StorageSpec{Data: v1alpha1.StorageVolumeSpec{
 				Size:      resource.MustParse("1Gi"),
 				Ephemeral: true,
@@ -390,6 +391,10 @@ func testTypedClientPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 	}
 	if fetched.Spec.Config.MaxClientCnxns == nil || *fetched.Spec.Config.MaxClientCnxns != 0 {
 		t.Fatal("typed client maxClientCnxns did not round-trip as 0")
+	}
+
+	if delay := fetched.Spec.Scheduling.PreStopDelaySeconds; delay == nil || *delay != 0 {
+		t.Fatal("typed client preStopDelaySeconds did not round-trip as 0")
 	}
 
 	bad := &v1alpha1.ZookeeperCluster{

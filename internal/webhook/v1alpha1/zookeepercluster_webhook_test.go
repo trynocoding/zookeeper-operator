@@ -442,3 +442,33 @@ func TestZonePolicy(t *testing.T) {
 		})
 	}
 }
+
+func TestTerminationAndDurabilityAdmission(t *testing.T) {
+	zk := validCluster()
+	grace := int64(4)
+	zk.Spec.Scheduling.TerminationGracePeriodSeconds = &grace
+	if errs := validateSpec(&zk.Spec); len(errs) != 1 || errs[0].Field != "spec.scheduling" ||
+		!strings.Contains(errs[0].Detail, "preStopDelaySeconds (5)") ||
+		!strings.Contains(errs[0].Detail, "terminationGracePeriodSeconds (4)") ||
+		!strings.Contains(errs[0].Detail, "preStopDelaySeconds to 0") {
+		t.Fatalf("default delay exhausted budget: %v", errs)
+	}
+	zero := int64(0)
+	zk.Spec.Scheduling.PreStopDelaySeconds = &zero
+	if errs := validateSpec(&zk.Spec); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	zk.Spec.Config.Extra = map[string]string{"forceSync": "no"}
+	if errs := validateSpec(&zk.Spec); len(errs) != 1 || errs[0].Field != "spec.config.extra" {
+		t.Fatalf("unexpected forceSync config errors: %v", errs)
+	}
+	zk.Spec.Config.Extra = nil
+	zk.Spec.JVM.ExtraOptions = []string{"-Dzookeeper.forceSync=no"}
+	if errs := validateSpec(&zk.Spec); len(errs) != 1 || errs[0].Field != "spec.jvm.extraOptions" {
+		t.Fatalf("unexpected forceSync JVM errors: %v", errs)
+	}
+	zk.Spec.Config.Extra = map[string]string{"forceSync": "no"}
+	if errs := validateSpec(&zk.Spec); len(errs) != 2 {
+		t.Fatalf("expected both forceSync overrides to be reported together: %v", errs)
+	}
+}

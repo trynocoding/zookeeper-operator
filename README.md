@@ -69,6 +69,25 @@ PDB 默认 `minAvailable = quorum(replicas)`。`spec.disruptionBudget.minAvailab
 
 回滚就是把镜像和配置改回旧值。这里有个前提：旧 revision 必须还在至少一个已提交且正在服务的投票 Pod 上运行。如果目标 revision 还没有被任何 serving 投票者验证过，Operator 不会用它强制重建旧 Pod。所有 Pod 都已经滚到坏 revision 时，没有旧证据可用，需要人工恢复。
 
+### Pod 下线与客户端重连
+
+正常删除 Pod 时，kubelet 在终止 ZooKeeper 前执行 `sleep`，给客户端 Service 的路由更新留出时间。默认配置如下。
+
+```yaml
+spec:
+  scheduling:
+    preStopDelaySeconds: 5
+    terminationGracePeriodSeconds: 60
+```
+
+- 设为 `0` 可关闭延迟。延迟必须小于总预算，默认给进程退出留约 55 秒。请按业务入口摘流耗时和进程退出耗时的高分位值另留余量。预算耗尽时进程可能被强杀。修改延迟会改变 Pod 模板，已有 Pod 退出时仍使用旧值。
+- 自定义镜像需在 PATH 中提供 `sleep`。默认 5 秒只是缓冲，无法确认各节点 kube-proxy、DNS 或外部 LB 已经更新。存活探针触发重启时也可能执行钩子。强制删除、进程崩溃或节点掉电时不能依赖它。
+- PDB 约束经过 Eviction API 的驱逐。直接删 Pod、StatefulSet 缩容和节点故障不受它保护。请通过 CR 缩容，让 Operator 先完成成员变更和 quorum 写入确认。删除整个 CR 会中断所有连接。
+
+业务可以使用 `<name>-client`，或让支持多地址重试的客户端使用完整的 `ZOOKEEPER_HOSTS`。后者列出 Headless 域名，成员启动或终止期间也可能解析到暂时不可用的地址。避免只取第一项，扩缩容后应刷新地址列表。外部入口还需单独检查 LB 健康检查、连接排空和空闲超时。
+
+路由更新不会迁移已有 TCP 连接。短暂断线时沿用原客户端重连，按选举时间和网络抖动设置会话超时，并核对服务端协商值。连接丢失时写入结果可能未知，重试前先核对状态。会话过期后旧临时节点会被清理，应用应重新建立会话、重建临时节点并恢复 Watch。一次性 Watch 触发后也要重新注册，重连后重新读取业务状态。
+
 ### 配置
 
 常用 zoo.cfg 键有强类型字段：
@@ -77,7 +96,7 @@ PDB 默认 `minAvailable = quorum(replicas)`。`spec.disruptionBudget.minAvailab
 - 事务和快照：`snapCount`、`preAllocSize`、`autopurge.snapRetainCount`、`autopurge.purgeInterval`。
 - 端点：`adminServer.enabled/port`、`metrics.enabled/port`、`fourLetterWordWhitelist`。
 
-`config.extra` 接长尾键，最多 128 个。Operator 自己管理的键、`server.*`、`group.*`、`weight.*` 不能写在里面。
+`config.extra` 接长尾键，最多 128 个。事务日志保留 ZooKeeper 默认的同步刷盘策略，禁止通过 `config.extra.forceSync` 或 `jvm.extraOptions` 的 `-Dzookeeper.forceSync` 覆盖。Operator 自己管理的键、`server.*`、`group.*`、`weight.*` 不能写在里面。
 
 AdminServer 可以关闭。关闭后，探针和状态观测改用 4lw，白名单必须保留 `ruok` 和 `srvr`。
 
@@ -122,7 +141,7 @@ Operator 按名称和集群 UID 识别当前成员的 PVC，只增加请求量�
 
 `jvm.extraOptions` 一个元素一个参数。元素里不能有空白，不能覆盖 `skipACL` 或 `superDigest`。
 
-调度字段：`nodeSelector`、`tolerations`、`affinity`、`topologySpreadConstraints`、`priorityClassName`、`terminationGracePeriodSeconds`。未设置 `scheduling.affinity` 时，默认优先把同一集群的成员分到不同 hostname；节点不足时仍允许同节点调度。显式配置 `affinity` 会替换默认规则。`podMetadata` 可以加标签和注解，Operator 自己的标签优先。
+调度字段：`nodeSelector`、`tolerations`、`affinity`、`topologySpreadConstraints`、`priorityClassName`、`preStopDelaySeconds`、`terminationGracePeriodSeconds`。未设置 `scheduling.affinity` 时，默认优先把同一集群的成员分到不同 hostname；节点不足时仍允许同节点调度。显式配置 `affinity` 会替换默认规则。`podMetadata` 可以加标签和注解，Operator 自己的标签优先。
 
 可通过 `spec.availability` 选择高可用策略。
 
@@ -315,7 +334,7 @@ flowchart LR
 - 数值字段有最小值：`tickTime`、`initLimit`、`syncLimit`、`globalOutstandingLimit`、`snapCount`、`preAllocSize`、`snapRetainCount` 都 ≥1；`maxClientCnxns` 可以为 0；端口范围 1–65535。
 - `config.extra` 的 key 不能含空白或控制字符、`=`、`:`、`#`、`!`、反斜杠（ZooKeeper 会先去掉键名首尾的这类字符再解析，因此 `superUser` 加一个尾部控制字符也视为保留键）；value 不能含换行或反斜杠。
 - `jvm.extraOptions` 最多 64 个，每个最多 1024 字符；元素里不能有空白；不能覆盖 skipACL/superDigest、监听和 TLS 属性、SASL 强制认证配置或 `java.security.auth.login.config`。
-- `scheduling.terminationGracePeriodSeconds` 最小 1，0 会被 CRD 拒绝；未设置时默认 60。
+- `scheduling.terminationGracePeriodSeconds` 默认 60，最小 1，且必须大于 `preStopDelaySeconds`（默认 5）。
 - `logging.format: json` 是简单 pattern，不是带转义的 JSON encoder。消息里有引号或换行时，输出可能不是合法 JSON。
 - 支持客户端 TLS 服务端证书验证和可选 JAAS/SASL `DIGEST-MD5`；不支持 quorum TLS、mTLS、Kerberos 或 Operator 托管的 znode ACL。客户端与 AdminServer 监听、quorum TLS 开关和 `ssl.*`、`authProvider.*`、`sasl.*`、`superUser[.*]`、`fips-mode` 及 SASL 强制认证配置由 Operator 保留。
 
@@ -693,6 +712,7 @@ go test -race ./...
 
 ```bash
 make test-e2e                         # 全部示例（含认证镜像仓库）
+E2E_LABEL_FILTER='graceful || shrink-recovery' make test-e2e  # 会话、Watch、驱逐和缩容中断恢复
 E2E_LABEL_FILTER=smoke make test-e2e   # 安装、私有仓库、LB 发现、TLS/JAAS、扩缩容
 E2E_LABEL_FILTER='client-auth || zk_v1alpha1_zookeepercluster' make test-e2e  # 对比 JAAS 与免认证，并验证 Operator 扩缩容和账号轮换
 E2E_LABEL_FILTER=zk_stopped make test-e2e  # 只跑停机恢复示例

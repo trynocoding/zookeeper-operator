@@ -164,6 +164,9 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 	if _, err := build.RenderZooCfg(&zkv1.ZookeeperCluster{Spec: *spec}); err != nil {
 		errs = append(errs, renderError(configPath, cfg, err))
 	}
+	if err := build.ValidateTerminationBudget(spec.Scheduling); err != nil {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "scheduling"), field.OmitValueType{}, err.Error()))
+	}
 	if err := build.ValidateJVMOptions(spec.JVM.ExtraOptions); err != nil {
 		// Do not echo the option value: it may contain a superuser digest.
 		errs = append(errs, field.Forbidden(field.NewPath("spec", "jvm", "extraOptions"), err.Error()))

@@ -168,6 +168,11 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 	zk.StartupProbe = startup
 	zk.LivenessProbe = liveness
 	zk.ReadinessProbe = readiness
+	if delay := c.Spec.Scheduling.PreStopDelaySecondsOrDefault(); delay > 0 {
+		zk.Lifecycle = &corev1.Lifecycle{PreStop: &corev1.LifecycleHandler{
+			Exec: &corev1.ExecAction{Command: []string{"sleep", fmt.Sprint(delay)}},
+		}}
+	}
 	if c.Spec.ClientAuth != nil {
 		volumes = append(volumes, configureClientAuth(in.JAASSecretName, &zk))
 		podAnnotations[JAASAdminHashAnnotation] = in.JAASAdminHash

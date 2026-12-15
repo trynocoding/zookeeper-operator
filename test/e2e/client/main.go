@@ -27,7 +27,8 @@ func main() {
 	endpoint := flag.String("endpoint", "", "ZooKeeper host:port")
 	caFile := flag.String("ca", "", "PEM CA bundle for a TLS connection")
 	serverName := flag.String("name", "", "TLS server identity, if different from the endpoint host")
-	mode := flag.String("mode", "check", "session, init, check, config, write, continuity, reject, peer, http or tcp-closed")
+	mode := flag.String("mode", "check", "session, init, check, config, write, continuity, lifecycle, reject, peer, http or tcp-closed")
+	writerTimeout := flag.Duration("writer-timeout", 10*time.Minute, "maximum time to wait for the writer stop signal")
 	flag.Parse()
 
 	switch *mode {
@@ -73,7 +74,11 @@ func main() {
 		fmt.Printf("%x\n", sha256.Sum256(conn.(*tls.Conn).ConnectionState().PeerCertificates[0].Raw))
 		return
 	}
-	conn, events, err := zk.Connect([]string{*endpoint}, 5*time.Second, zk.WithDialer(dial), zk.WithLogInfo(false))
+	sessionTimeout := 5 * time.Second
+	if *mode == "lifecycle" {
+		sessionTimeout = 25 * time.Second
+	}
+	conn, events, err := zk.Connect([]string{*endpoint}, sessionTimeout, zk.WithDialer(dial), zk.WithLogInfo(false))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -119,8 +124,10 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Print(string(value))
+	case "lifecycle":
+		checkLifecycle(conn, events, *endpoint, *writerTimeout)
 	case "write", "continuity":
-		writeWhileAvailable(conn, *mode == "continuity")
+		writeWhileAvailable(conn, *mode == "continuity", *writerTimeout)
 	default:
 		log.Fatalf("unknown mode %q", *mode)
 	}
@@ -141,8 +148,8 @@ func getHTTP(url string) {
 	}
 }
 
-func writeWhileAvailable(conn *zk.Conn, readBack bool) {
-	deadline := time.Now().Add(4 * time.Minute)
+func writeWhileAvailable(conn *zk.Conn, readBack bool, timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
 	lastWrite := time.Now()
 	writes, errors := 0, 0
 	var maxGap time.Duration
@@ -178,4 +185,75 @@ func writeWhileAvailable(conn *zk.Conn, readBack bool) {
 		time.Sleep(300 * time.Millisecond)
 	}
 	log.Fatal("writer did not receive a stop request")
+}
+
+// Arm a one-shot watch before any disruption. Trigger it only after the last
+// successful write so a new session or a lost watch cannot pass unnoticed.
+func checkLifecycle(conn *zk.Conn, events <-chan zk.Event, endpoint string, timeout time.Duration) {
+	const path = "/e2e-session"
+	id := conn.SessionID()
+	if _, err := conn.Create(path, nil, zk.FlagEphemeral, zk.WorldACL(zk.PermAll)); err != nil {
+		log.Fatal(err)
+	}
+	_, initial, watch, err := conn.GetW(path)
+	if err != nil || initial.EphemeralOwner != id || id == 0 {
+		log.Fatalf("invalid ephemeral owner at startup: session=%x stat=%v err=%v", id, initial, err)
+	}
+	log.Printf("session=%x watch armed", id)
+	go func() {
+		for event := range events {
+			if event.Type == zk.EventSession {
+				log.Printf("session state=%s server=%s", event.State, event.Server)
+				if event.State == zk.StateExpired {
+					log.Fatal("session expired")
+				}
+			}
+		}
+	}()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		sampleConnections(endpoint, stop)
+	}()
+	writeWhileAvailable(conn, true, timeout)
+	close(stop)
+	<-done
+	stat, err := conn.Set(path, []byte("done"), initial.Version)
+	if err != nil || conn.SessionID() != id || stat.EphemeralOwner != id || stat.Czxid != initial.Czxid {
+		log.Fatalf("session or ephemeral node changed: session=%x stat=%v err=%v", conn.SessionID(), stat, err)
+	}
+	select {
+	case event, ok := <-watch:
+		if !ok || event.Err != nil || event.Type != zk.EventNodeDataChanged || event.Path != path {
+			log.Fatalf("unexpected watch event: %+v", event)
+		}
+		log.Printf("session=%x ephemeral owner and watch verified", id)
+	case <-time.After(10 * time.Second):
+		log.Fatal("watch did not fire after disruptions")
+	}
+}
+
+// Sample fresh TCP connections independently of the long-lived session.
+// A successful handshake alone does not establish ZooKeeper availability.
+func sampleConnections(endpoint string, stop <-chan struct{}) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	attempts, failures := 0, 0
+	for {
+		select {
+		case <-stop:
+			log.Printf("fresh TCP attempts=%d failures=%d", attempts, failures)
+			return
+		case <-ticker.C:
+			attempts++
+			c, err := net.DialTimeout("tcp", endpoint, time.Second)
+			if err != nil {
+				failures++
+				log.Printf("fresh TCP failure: %v", err)
+				continue
+			}
+			c.Close()
+		}
+	}
 }

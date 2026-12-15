@@ -439,3 +439,65 @@ func TestNilOptionalFieldsUseDefaults(t *testing.T) {
 		t.Error("discovery should be enabled by default")
 	}
 }
+
+func TestBuildRejectsForceSyncOverrides(t *testing.T) {
+	for _, key := range []string{"forceSync", "FORCESYNC"} {
+		c := testCluster()
+		c.Spec.Config.Extra = map[string]string{key: "no"}
+		if _, err := Build(BuildInput{Cluster: c}); err == nil || !strings.Contains(err.Error(), "reserved") {
+			t.Errorf("config.extra.%s: %v", key, err)
+		}
+		c.Spec.Config.Extra = nil
+		c.Spec.JVM.ExtraOptions = []string{"-Dzookeeper." + key + "=no"}
+		if _, err := Build(BuildInput{Cluster: c}); err == nil || !strings.Contains(err.Error(), "jvm.extraOptions") {
+			t.Errorf("JVM override %s: %v", key, err)
+		}
+	}
+}
+
+func TestPreStopBudget(t *testing.T) {
+	seconds := func(n int64) *int64 { return &n }
+	for _, tc := range []struct {
+		name         string
+		delay, grace *int64
+		want         string
+		wantGrace    int64
+	}{
+		{"default", nil, nil, "5", 60},
+		{"disabled", seconds(0), seconds(1), "", 1},
+		{"custom", seconds(10), nil, "10", 60},
+		{"negative", seconds(-1), nil, "", 0},
+		{"no shutdown budget", seconds(60), nil, "", 0},
+		{"default exceeds grace", nil, seconds(4), "", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := testCluster()
+			c.Spec.Scheduling = v1alpha1.SchedulingSpec{PreStopDelaySeconds: tc.delay, TerminationGracePeriodSeconds: tc.grace}
+			res, err := Build(BuildInput{Cluster: c, Replicas: 3})
+			if tc.wantGrace == 0 {
+				if err == nil || !strings.Contains(err.Error(), "preStopDelaySeconds") {
+					t.Fatalf("expected budget error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			pod := res.StatefulSet.Spec.Template.Spec
+			lifecycle := pod.Containers[0].Lifecycle
+			if tc.want == "" {
+				if lifecycle != nil {
+					t.Fatalf("disabled hook: %v", lifecycle)
+				}
+			} else if lifecycle == nil || lifecycle.PreStop == nil || lifecycle.PreStop.Exec == nil || strings.Join(lifecycle.PreStop.Exec.Command, " ") != "sleep "+tc.want {
+				t.Fatalf("unexpected hook: %v", lifecycle)
+			}
+			if pod.TerminationGracePeriodSeconds == nil {
+				t.Fatal("missing terminationGracePeriodSeconds")
+			}
+			if got := *pod.TerminationGracePeriodSeconds; got != tc.wantGrace {
+				t.Fatalf("terminationGracePeriodSeconds = %d, want %d", got, tc.wantGrace)
+			}
+		})
+	}
+}

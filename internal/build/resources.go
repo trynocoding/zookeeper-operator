@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net"
 	"sort"
 	"strconv"
@@ -49,11 +50,24 @@ type BuildInput struct {
 	DisruptionFloor int32
 }
 
+// ValidateTerminationBudget leaves time for SIGTERM even when admission is bypassed.
+func ValidateTerminationBudget(s v1alpha1.SchedulingSpec) error {
+	delay := s.PreStopDelaySecondsOrDefault()
+	grace := s.TerminationGracePeriodSecondsOrDefault()
+	if delay < 0 || delay >= grace {
+		return fmt.Errorf("preStopDelaySeconds (%d) must be non-negative and less than terminationGracePeriodSeconds (%d); set preStopDelaySeconds to 0 to disable the hook", delay, grace)
+	}
+	return nil
+}
+
 // Build renders every Kubernetes resource owned by the cluster. It is pure: no client,
 // clock or global state is consulted.
 func Build(in BuildInput) (*Resources, error) {
 	c := in.Cluster
 	if err := ValidateGeneratedNames(c); err != nil {
+		return nil, err
+	}
+	if err := ValidateTerminationBudget(c.Spec.Scheduling); err != nil {
 		return nil, err
 	}
 	if err := ValidateJVMOptions(c.Spec.JVM.ExtraOptions); err != nil {

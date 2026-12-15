@@ -252,3 +252,28 @@ func TestDisruptionFloorUsesCommittedMembership(t *testing.T) {
 		})
 	}
 }
+
+func TestPlanResumesInterruptedShrinkFromLiveState(t *testing.T) {
+	zk := testZk(3)
+	// A restart may lose the status update for the most recent side effect.
+	// Recreate the reconciler at each step, without any recorded operation.
+	check := func(obs *observed, kind actionKind, replicas, removeID int32) {
+		t.Helper()
+		r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+		if got := r.plan(zk, obs); got.kind != kind || got.stsReplicas != replicas || got.removeID != removeID {
+			t.Fatalf("got %+v, want %s with %d replicas and removeID %d", got, kind, replicas, removeID)
+		}
+	}
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	// Removal committed, but the old Pod is gone and its successor isn't ready.
+	obs := planObserved(r, zk, 5, 4, 4)
+	obs.pods = append(obs.pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "zk-4"}})
+	check(obs, actionShrink, 4, 0)
+	// StatefulSet patch committed, but the old ordinal is still terminating.
+	obs.sts = testSts(4)
+	now := metav1.Now()
+	obs.pods[4].DeletionTimestamp = &now
+	check(obs, actionWait, 4, 0)
+	obs.pods = obs.pods[:4]
+	check(obs, actionRemoveMember, 4, 4)
+}

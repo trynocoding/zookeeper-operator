@@ -31,6 +31,8 @@ const (
 
 	// DefaultMaxClientCnxns is the default per-client connection limit.
 	DefaultMaxClientCnxns int32 = 60
+	// DefaultPreStopDelaySeconds gives client Service routes time to converge.
+	DefaultPreStopDelaySeconds int64 = 5
 	// DefaultTerminationGracePeriodSeconds is the default pod termination grace period.
 	DefaultTerminationGracePeriodSeconds int64 = 60
 )
@@ -274,8 +276,13 @@ type SchedulingSpec struct {
 	// PriorityClassName is the pod priority class.
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 
-	// TerminationGracePeriodSeconds is the pod termination grace period. Nil or 0
-	// uses the default of 60; values below 1 are rejected by the CRD.
+	// PreStopDelaySeconds delays termination to allow Service routing updates.
+	// Set to zero to disable. Must be less than terminationGracePeriodSeconds.
+	// +kubebuilder:validation:Minimum=0
+	// +kubebuilder:default=5
+	PreStopDelaySeconds *int64 `json:"preStopDelaySeconds,omitempty"`
+
+	// TerminationGracePeriodSeconds includes the preStop delay and application shutdown.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:default=60
 	TerminationGracePeriodSeconds *int64 `json:"terminationGracePeriodSeconds,omitempty"`
@@ -707,6 +714,14 @@ func (s ConfigSpec) MaxClientCnxnsValue() int32 {
 		return DefaultMaxClientCnxns
 	}
 	return *s.MaxClientCnxns
+}
+
+// PreStopDelaySecondsOrDefault preserves an explicit zero.
+func (s SchedulingSpec) PreStopDelaySecondsOrDefault() int64 {
+	if s.PreStopDelaySeconds == nil {
+		return DefaultPreStopDelaySeconds
+	}
+	return *s.PreStopDelaySeconds
 }
 
 // TerminationGracePeriodSecondsOrDefault uses the default only if the field is unset.

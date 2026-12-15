@@ -163,12 +163,12 @@ func validFourLetterCommand(value string) bool {
 	return true
 }
 
-// operatorOwnedConfigKey matches listener, TLS and AdminServer properties owned
+// operatorOwnedConfigKey matches durability, listener, TLS and AdminServer properties owned
 // by the operator. Overriding them in config.extra or JVM flags can break
 // probes, member observation or quorum.
 func operatorOwnedConfigKey(lower string) bool {
 	switch lower {
-	case "clientport", "clientportaddress", "secureclientport", "secureclientportaddress",
+	case "forcesync", "clientport", "clientportaddress", "secureclientport", "secureclientportaddress",
 		"servercnxnfactory", "client.portunification", "portunification",
 		"sslquorum", "sslquorumreloadcertfiles", "sessionrequireclientsaslauth", "requireclientauthscheme",
 		"allowsaslfailedclients", "superuser", "fips-mode", "enforce.auth.enabled", "enforce.auth.schemes":

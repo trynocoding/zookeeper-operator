@@ -9,7 +9,9 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	zkapi "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/ensemble"
@@ -89,6 +91,23 @@ var _ = Describe("Membership fault recovery", Serial, func() {
 		Expect(err).NotTo(HaveOccurred())
 		fmt.Fprintf(GinkgoWriter, "%s committed membership [1,2] at version %x, StatefulSet remains at 3 replicas\n",
 			time.Now().UTC().Format(time.RFC3339Nano), committed.Version)
+
+		By("denying an external voter eviction during the unfinished shrink")
+		voter := get(Default, ctx, name+"-0", &corev1.Pod{})
+		expectPDBDenial(ctx, voter)
+
+		By("recreating the removed ordinal before the StatefulSet can shrink")
+		removed := get(Default, ctx, name+"-2", &corev1.Pod{})
+		Expect(kube.Delete(ctx, removed, client.Preconditions{UID: &removed.UID})).To(Succeed())
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			replacement := get(g, ctx, removed.Name, &corev1.Pod{})
+			g.Expect(replacement.UID).NotTo(Equal(removed.UID))
+			g.Expect(replacement.Status.Phase).To(Equal(corev1.PodRunning))
+			cfg, err := readEnsembleConfig(ctx, observer)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(cfg.Version).To(Equal(committed.Version))
+			g.Expect(cfg.Members).To(HaveLen(2))
+		}).WithTimeout(90 * time.Second).WithPolling(poll).Should(Succeed())
 
 		By("replacing the leader while the replica update remains blocked")
 		holder := func(ctx context.Context) (string, error) {
