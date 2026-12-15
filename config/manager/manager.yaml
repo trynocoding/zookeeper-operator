@@ -35,9 +35,12 @@ spec:
           imagePullPolicy: IfNotPresent
           command:
             - /manager
+          env:
+            - name: WATCH_NAMESPACE
+              value: default
           args:
             - --leader-elect
-            - --watch-namespace=default
+            - --watch-namespace=$(WATCH_NAMESPACE)
             - --health-probe-bind-address=:8081
             - --metrics-bind-address=:8080
             - --cluster-domain=cluster.local

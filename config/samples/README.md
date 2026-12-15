@@ -49,7 +49,7 @@ wait_ready() {
 }
 ```
 
-如果等待失败，先检查 `kubectl -n default get pods,pvc` 和 `kubectl -n default describe zk <name>`，不要继续下一步。使用自定义命名空间时，要同时调整示例、命令、manager 的 `--watch-namespace` 和 RoleBinding 的命名空间。TLS 还要使用新的 Service 域名作为证书 SAN。
+如果等待失败，先检查 `kubectl -n default get pods,pvc` 和 `kubectl -n default describe zk <name>`，不要继续下一步。使用自定义命名空间时，要同时调整示例、命令和工作负载命名空间。Helm 设置 `watchNamespace`，Kustomize 在 `config/rbac/service_account.yaml` 修改工作负载 RoleBinding 的 namespace，`config/default` 会同步 manager 与 Webhook 范围。TLS 还要使用新的 Service 域名作为证书 SAN。
 
 ## 在线扩缩容和自动滚动
 

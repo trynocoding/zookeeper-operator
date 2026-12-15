@@ -333,7 +333,7 @@ func TestValidateUpdateRejectsImmutableVolumeFields(t *testing.T) {
 		name   string
 		mutate func(*zkv1.ZookeeperClusterSpec)
 	}{
-		{"size", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.Size = resource.MustParse("10Gi") }},
+		{"shrink", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.Size = resource.MustParse("1Gi") }},
 		{"access modes", func(s *zkv1.ZookeeperClusterSpec) {
 			s.Storage.Data.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteMany}
 		}},
@@ -392,5 +392,53 @@ func TestValidateCreateReturnsInvalidStatus(t *testing.T) {
 	_, err := validator.ValidateCreate(context.Background(), zk)
 	if !apierrors.IsInvalid(err) {
 		t.Fatalf("error = %v, want an Invalid API error", err)
+	}
+}
+
+func TestStorageExpansionPolicy(t *testing.T) {
+	old := validCluster()
+	old.Spec.Storage.TransactionLog = &zkv1.StorageVolumeSpec{Size: resource.MustParse("1Gi")}
+	next := old.DeepCopy()
+	next.Spec.Storage.Data.Size = resource.MustParse("10Gi")
+	next.Spec.Storage.TransactionLog.Size = resource.MustParse("2Gi")
+	if errs := validateImmutable(&old.Spec, &next.Spec); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	old.Spec.Storage.Data.Ephemeral = true
+	next.Spec.Storage.Data.Ephemeral = true
+	if errs := validateImmutable(&old.Spec, &next.Spec); len(errs) == 0 {
+		t.Fatal("changed emptyDir limit")
+	}
+	next.Spec.Storage.TransactionLog.Size = resource.MustParse("0")
+	if errs := validateSpec(&next.Spec); len(errs) != 1 || errs[0].Field != "spec.storage.transactionLog.size" {
+		t.Fatalf("expected invalid transaction log size, got %v", errs)
+	}
+}
+
+func TestZonePolicy(t *testing.T) {
+	hardZone := corev1.TopologySpreadConstraint{TopologyKey: corev1.LabelTopologyZone, WhenUnsatisfiable: corev1.DoNotSchedule, MaxSkew: 1}
+	n := int32(3)
+	for _, mode := range []string{"Preferred", "Strict", "ZoneAware"} {
+		t.Run(mode, func(t *testing.T) {
+			zk := validCluster()
+			zk.Spec.Availability.Mode = mode
+			if mode == "ZoneAware" {
+				zk.Spec.Availability.MinDomains = &n
+			} else {
+				zk.Spec.Scheduling.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{hardZone}
+			}
+			if errs := validateSpec(&zk.Spec); len(errs) != 0 {
+				t.Fatal(errs)
+			}
+			zk.Spec.Availability.MinDomains = &n
+			zk.Spec.Scheduling.TopologySpreadConstraints = []corev1.TopologySpreadConstraint{hardZone}
+			want := "spec.availability.minDomains"
+			if mode == "ZoneAware" {
+				want = "spec.scheduling.topologySpreadConstraints[0]"
+			}
+			if errs := validateSpec(&zk.Spec); len(errs) != 1 || errs[0].Field != want {
+				t.Fatalf("expected error on %s, got %v", want, errs)
+			}
+		})
 	}
 }

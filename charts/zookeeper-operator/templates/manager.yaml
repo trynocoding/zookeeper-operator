@@ -65,6 +65,10 @@ metadata:
     app.kubernetes.io/component: manager
 spec:
   replicas: {{ .Values.replicaCount }}
+  {{- if .Values.highAvailability }}
+  strategy:
+    rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: zookeeper-operator
@@ -76,6 +80,17 @@ spec:
         {{- include "zk.labels" . | nindent 8 }}
         app.kubernetes.io/component: manager
     spec:
+      {{- if .Values.highAvailability }}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: zookeeper-operator
+                  app.kubernetes.io/instance: {{ .Release.Name | quote }}
+                  app.kubernetes.io/component: manager
+      {{- end }}
       serviceAccountName: {{ include "zk.name" . }}-manager
       securityContext:
         {{- include "zk.podSecurity" . | nindent 8 }}
@@ -135,4 +150,25 @@ spec:
       port: {{ $port }}
       targetPort: {{ $suffix }}
 ---
+{{- end }}
+
+{{- if .Values.highAvailability }}
+{{- if lt (int .Values.replicaCount) 2 }}
+{{- fail "highAvailability requires replicaCount >= 2" }}
+{{- end }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "zk.name" . }}-manager
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "zk.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: zookeeper-operator
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+      app.kubernetes.io/component: manager
 {{- end }}

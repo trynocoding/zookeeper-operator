@@ -23,3 +23,6 @@ webhook:
   jobResources:
     requests: {cpu: 25m, memory: 32Mi}
     limits: {cpu: 200m, memory: 96Mi}
+
+# Require manager replicas on separate hosts and protect one during drains.
+highAvailability: false

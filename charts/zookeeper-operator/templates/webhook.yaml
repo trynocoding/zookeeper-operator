@@ -2,6 +2,7 @@
 {{- $_ := set $cfg.metadata "name" (include "zk.config" .) -}}
 {{- $_ := set $cfg.metadata "labels" (include "zk.labels" . | fromYaml) -}}
 {{- range $cfg.webhooks -}}
+{{- $_ := set . "namespaceSelector" (dict "matchLabels" (dict "kubernetes.io/metadata.name" $.Values.watchNamespace)) -}}
 {{- $_ := set .clientConfig.service "name" (include "zk.service" $) -}}
 {{- $_ := set .clientConfig.service "namespace" $.Release.Namespace -}}
 {{- end -}}

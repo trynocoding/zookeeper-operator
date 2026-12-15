@@ -1,6 +1,6 @@
 # ZooKeeper Operator
 
-在 Kubernetes 上管理 Apache ZooKeeper 3.8.x / 3.9.x：部署、在线扩缩容、滚动升级、停止恢复、PVC 保留。
+在 Kubernetes 上管理 Apache ZooKeeper 3.8.x / 3.9.x：部署、在线扩缩容、滚动升级、停止恢复、PVC 保留和在线扩容。
 
 API 是 `zookeeper.operator.io/v1alpha1` 的 `ZookeeperCluster`，短名 `zk`。实现用 Go 和 controller-runtime。成员变更走 ZooKeeper 3.5+ 的 `reconfig`，由 Operator 里的 Go 客户端执行。容器脚本和 readiness 探针只负责启动和健康检查，不改成员表。
 
@@ -97,6 +97,25 @@ PVC 默认 Retain。缩容不删 PVC。删除 CR 时，Operator 先删 StatefulS
 
 init 容器从 Pod ordinal 生成 `myid`。如果数据卷里已经有不同的 `myid`，它会拒绝覆盖并退出，避免把旧卷挂到错误的成员上。
 
+#### 在线扩容 PVC
+
+先确认 StorageClass 开启了 `allowVolumeExpansion`，驱动支持挂载中扩容。下面假设集群已有独立事务日志卷，两个目标值都大于原值。只有数据卷时去掉 `transactionLog`。
+
+```bash
+kubectl get sc
+kubectl patch zk zk --type=merge -p '{"spec":{"storage":{"data":{"size":"100Gi"},"transactionLog":{"size":"50Gi"}}}}'
+kubectl get zk zk -o json | jq '{generation:.metadata.generation, storage:[.status.conditions[] | select(.type=="StorageReady")]}'
+kubectl get pvc -w
+```
+
+每种申请增大的卷都单独预检。Webhook 读取第 0 个成员对应的 PVC，首次读取时若不存在则跳过。已有 PVC 必须属于当前集群，且未进入删除流程。即使 PVC 的请求容量已经达到目标，正在删除的卷也会导致本次 CR 更新被拒绝。此时先检查卷的删除原因和数据恢复情况，再提交扩容。
+
+只有 PVC 的请求容量低于目标时，Webhook 才向 API Server 预演扩容。发生版本冲突时重新读取 PVC，核对归属和删除状态，最多尝试三次。若冲突持续，请重新提交更新。预演不会修改卷。准入后卷仍可能开始删除，其他成员也可能遇到配额或驱动限制，控制器会逐卷检查。
+
+Operator 按名称和集群 UID 识别当前成员的 PVC，只增加请求量，保留 StatefulSet 原始卷模板。新增成员需要更大容量时，先创建目标容量的 PVC，再增加副本。缩容保留的卷在对应序号再次启用时处理。停止期间推迟到恢复时处理。工作负载命名空间的 PVC 权限新增了 `create` 和 `patch`。
+
+核对 `StorageReady.observedGeneration` 与当前 generation 一致，再查看状态。新一代配置尚未检查容量时，旧条件会转为 `Unknown/PendingObservation`。若更新 PVC 遇到版本冲突，控制器会报告 `Unknown/ExpansionConflict` 并重新读取卷。等待容量时，消息包含已完成数量和一个待处理卷。所有活动卷 Bound、实际容量达到目标且无文件系统扩容等待时，才会报告 `True/CapacityReady`。若遇到 `ExpansionFailed` 或状态长期停在 `WaitingForCapacity`、`FileSystemResizePending`，检查 `kubectl describe pvc <卷名>`、CSI 事件和节点日志。扩容不会自动重启 Pod。仅支持离线扩容的驱动需要另行安排维护。部分卷已成功时不会回退容量，处理故障后控制器会重试。
+
 ### JVM、资源和调度
 
 `resources` 原样传给 ZooKeeper 容器。`jvm.heapSize` 不填时，Operator 取 memory limit 的 70%；没有 limit 时用 1Gi，最低 256Mi。
@@ -104,6 +123,26 @@ init 容器从 Pod ordinal 生成 `myid`。如果数据卷里已经有不同的 
 `jvm.extraOptions` 一个元素一个参数。元素里不能有空白，不能覆盖 `skipACL` 或 `superDigest`。
 
 调度字段：`nodeSelector`、`tolerations`、`affinity`、`topologySpreadConstraints`、`priorityClassName`、`terminationGracePeriodSeconds`。未设置 `scheduling.affinity` 时，默认优先把同一集群的成员分到不同 hostname；节点不足时仍允许同节点调度。显式配置 `affinity` 会替换默认规则。`podMetadata` 可以加标签和注解，Operator 自己的标签优先。
+
+可通过 `spec.availability` 选择高可用策略。
+
+```yaml
+spec:
+  replicas: 3
+  availability:
+    mode: ZoneAware
+    minDomains: 3
+```
+
+- `Preferred` 为默认策略，采用上面的软反亲和规则。
+- `Strict` 在已有 affinity 上追加硬反亲和，同集群每个 hostname 只允许一个成员。节点不足时新 Pod 保持 Pending。
+- `ZoneAware` 在 Strict 基础上为 `topology.kubernetes.io/zone` 增加 `DoNotSchedule`、`maxSkew: 1` 的分布约束。仅此模式可设置 `minDomains`，默认 3。需要节点带 zone 标签且调度器支持 minDomains。请勿同时自定义相同的硬 zone 分布约束。
+
+**启用 ZoneAware 前先核对可用区数量。** 如果符合调度条件的 zone 少于 `minDomains`，调度器按 0 计算全局最小值。配合 `maxSkew: 1`，新建集群时每个 zone 最多能放一个成员。例如只有两个可用 zone 且沿用默认值 3 时，即使有五台节点，五副本集群也最多只能调度两个成员，无法形成三票多数派。扩容时，待加入的 Pod 如果一直 Pending，控制器会等待它同步，原有投票配置不会因这次调度失败而扩大。
+
+可用 `kubectl describe pod <Pending 的 Pod>` 查看调度事件。确认节点标签、亲和性和卷绑定后，补足可用区，或根据实际容灾要求调整策略。降低 `minDomains` 会改变允许的成员分布。
+
+切换策略会改变 Pod 模板，沿用升级审批和 quorum 保护。先核查节点数量及本地卷的节点绑定，避免重建后 Pod 无法调度。`TopologyReady` 以受管 Pod 的实际 nodeName 判断是否分散到不同节点，不验证物理机房或 zone 标签。用 `kubectl get pods -o wide` 和 `kubectl get nodes -L topology.kubernetes.io/zone` 复核。
 
 从私有仓库拉取 ZooKeeper 镜像时，在同一命名空间创建 `kubernetes.io/dockerconfigjson` Secret，再设置 `spec.imagePullSecrets: [{name: regcred}]`。凭据用于主容器和 init 容器，不会修改 ServiceAccount。
 
@@ -193,7 +232,7 @@ TLS 模式在创建时确定，不能给已有明文 ensemble 原地开启。证
 
 认证模式创建后不可切换，避免滚动期间出现一部分成员允许匿名访问。账号变更有两种方式：使用新名称的不可变 Secret 并修改 `usersSecretName`，或删除后用同名重建；两种方式都会触发滚动更新。如需不断服务地轮换凭据，先让新旧两个账号并存，迁移客户端和必要的 ACL 后再移除旧账号。账号 Secret 缺失或不符合要求时，Operator 会在状态中报错，暂停工作负载变更，并继续按需收紧 PDB。已运行的 Pod 继续使用已有的 JAAS 文件。Operator 生成的历史 JAAS Secret 随 CR 删除；如需提前清理，先确认不再有 Pod 或 StatefulSet 模板引用。`DIGEST-MD5` 不加密业务流量，建议与 `clientTLS` 一起启用。为此服务端会关闭 ZooKeeper 的 FIPS 兼容模式，不能用于要求保留该模式的环境；关闭后默认 TLS 协议变为 TLSv1.3（仍接受 TLS 1.2 客户端），Java 客户端关闭该模式后还会按证书 SAN 校验连接的主机名。详见 [JAAS 示例](config/samples/README.md#客户端-jaas-认证)。
 
-跨字段和不可变校验放在 validating webhook，不依赖 CRD CEL。webhook 用自签证书，`failurePolicy: Fail`：证书、Service 或 Operator 不可用时，CR 的创建和更新会被拒绝。
+跨字段和不可变校验放在 validating webhook，不依赖 CRD CEL。webhook 用自签证书，`failurePolicy: Fail`：证书、Service 或 Operator 不可用时，仅受管命名空间内匹配的 CR 创建和更新会被拒绝。其他命名空间的 CR 不由本实例校验或调谐。
 
 webhook 拒绝的情况：
 
@@ -207,7 +246,7 @@ webhook 拒绝的情况：
 - `paused` 和 `stopped` 同时为 true。
 - `stopped: true` 但数据卷或事务日志卷是 ephemeral。
 - AdminServer Service 不是 ClusterIP。
-- 修改存储大小、StorageClass、访问模式、卷模式、存储类型，或增删事务日志卷。
+- 缩小 PVC、修改临时卷大小、StorageClass、访问模式、卷模式、存储类型，或增删事务日志卷。
 
 metadata-only 更新（finalizer、审批注解）不会重新校验旧 spec，但 webhook 本身仍然要可达。
 
@@ -282,8 +321,8 @@ flowchart LR
 
 ### 存储
 
-- 卷布局创建后不可变：大小、StorageClass、访问模式、卷模式、ephemeral，以及 transactionLog 是否存在。改这些会被 webhook 拒绝。
-- 不支持在线扩容 PVC。StatefulSet 的 volumeClaimTemplates 本身也不可变。
+- 卷布局创建后不可变：StorageClass、访问模式、卷模式、ephemeral，以及 transactionLog 是否存在。改这些会被 webhook 拒绝。
+- PVC 容量只增不减。临时卷大小固定。
 - volumeMode 只支持 Filesystem，不支持 Block。
 - accessModes 不做存储类兼容性校验。写了存储类不支持的组合，PVC 会一直 Pending。
 - 缩容永远保留 PVC，即使 `reclaimPolicy: Delete`。Delete 只在删除 CR 时生效。
@@ -311,11 +350,11 @@ flowchart LR
 
 ### 平台和部署
 
-- 默认 manager 只 watch `default` 命名空间（`--watch-namespace=default`），RoleBinding 也只绑定 `default`。换命名空间要同时改 Deployment 参数和 RoleBinding。
+- 默认 manager 只 watch `default` 命名空间（`--watch-namespace=default`），RoleBinding 也只绑定 `default`。使用 config/default 时，修改 config/rbac/service_account.yaml 中工作负载 RoleBinding 的 namespace，Kustomize 会同步设置 manager 参数引用的 WATCH_NAMESPACE 环境变量和 Webhook namespaceSelector。Helm 部署统一设置 watchNamespace。
 - 集群 DNS 域通过 `--cluster-domain` 配置，默认 `cluster.local`。自定义域要改 Deployment 参数，否则成员 FQDN 和 discovery 会错。
-- Deployment 默认 1 副本，支持 leader election，但没有多副本高可用清单。
+- Deployment 默认 1 副本。Helm 安装时追加 `--set highAvailability=true,replicaCount=2` 启用 manager 跨节点硬反亲和和 minAvailable 为 1 的 PDB。至少准备两个可调度节点。多个副本同时提供 Webhook，只有选举出的 leader 调谐集群。
 - 设计目标 Kubernetes 1.28+，实际完整回归只在 1.37.1 做过。CRD 不使用 CEL，但旧版本没有逐个验证。
-- Operator 镜像只构建 Linux 版本。没有 multi-arch 发布清单、SBOM、cosign、Helm chart 或 OLM bundle。
+- Operator 镜像只构建 Linux 版本。没有 multi-arch 发布清单、SBOM、cosign 或 OLM bundle。
 - Operator 只支持干净安装，不接管旧开发版 Operator/CRD 管理的集群，也不提供从 Pravega Operator 迁移的工具。ZooKeeper 自身的滚动更新仍受支持。
 - 不支持 sidecar、额外 volume、额外 volumeMount、自定义 initContainer。Pod 模板由 Operator 生成。
 - 不支持 HPA。scale 子资源能用，但 HPA 和成员变更并发时很容易把 quorum 弄丢。
@@ -690,9 +729,8 @@ KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -
 - Operator 托管的 znode 级 ACL。
 - `ZookeeperZnode` CRD：chroot 自助服务、每租户 discovery。
 - ServiceMonitor、PrometheusRule、Grafana dashboard。
-- PVC 在线扩容。
 - 从 pravega CR 的迁移工具。
-- multi-arch、SBOM、cosign、Helm chart、OLM bundle。
+- multi-arch、SBOM、cosign、OLM bundle。
 
 ## License
 

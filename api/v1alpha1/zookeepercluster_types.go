@@ -191,8 +191,7 @@ type ConfigSpec struct {
 // StorageVolumeSpec describes one ZooKeeper data volume. The volume layout is
 // immutable after creation; the admission webhook enforces it on updates.
 type StorageVolumeSpec struct {
-	// Size is the requested volume size. Ignored when Ephemeral is true except as the
-	// emptyDir size limit.
+	// Size is the PVC storage request (grow only) or immutable emptyDir size limit.
 	// +kubebuilder:default="20Gi"
 	Size resource.Quantity `json:"size,omitempty"`
 
@@ -242,6 +241,20 @@ type JVMSpec struct {
 	// +kubebuilder:validation:MaxItems=64
 	// +kubebuilder:validation:items:MaxLength=1024
 	ExtraOptions []string `json:"extraOptions,omitempty"`
+}
+
+// AvailabilitySpec controls failure-domain placement for ensemble members.
+type AvailabilitySpec struct {
+	// Mode defaults to soft host separation. Strict requires distinct hosts.
+	// ZoneAware additionally spreads members across zones.
+	// +kubebuilder:validation:Enum=Preferred;Strict;ZoneAware
+	// +kubebuilder:default=Preferred
+	Mode string `json:"mode,omitempty"`
+
+	// MinDomains is the minimum zone count for ZoneAware (default 3).
+	// +kubebuilder:validation:Minimum=2
+	// +kubebuilder:validation:Maximum=255
+	MinDomains *int32 `json:"minDomains,omitempty"`
 }
 
 // SchedulingSpec controls pod placement.
@@ -455,6 +468,10 @@ type ZookeeperClusterSpec struct {
 	// JVM controls the ZooKeeper JVM.
 	// +kubebuilder:default={}
 	JVM JVMSpec `json:"jvm,omitempty"`
+
+	// Availability configures failure-domain constraints.
+	// +kubebuilder:default={}
+	Availability AvailabilitySpec `json:"availability,omitempty"`
 
 	// Scheduling controls pod placement.
 	// +kubebuilder:default={}

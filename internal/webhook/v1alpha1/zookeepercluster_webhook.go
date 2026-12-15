@@ -17,6 +17,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
@@ -30,7 +31,10 @@ const kind = "ZookeeperCluster"
 
 // ZookeeperClusterValidator rejects invalid create and update requests before
 // the object is persisted.
-type ZookeeperClusterValidator struct{}
+type ZookeeperClusterValidator struct {
+	Reader client.Reader
+	Client client.Client
+}
 
 var _ webhook.CustomValidator = &ZookeeperClusterValidator{}
 
@@ -46,7 +50,7 @@ func (v *ZookeeperClusterValidator) ValidateCreate(_ context.Context, obj runtim
 }
 
 // ValidateUpdate implements webhook.CustomValidator.
-func (v *ZookeeperClusterValidator) ValidateUpdate(_ context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
+func (v *ZookeeperClusterValidator) ValidateUpdate(ctx context.Context, oldObj, newObj runtime.Object) (admission.Warnings, error) {
 	oldZK, err := asCluster(oldObj)
 	if err != nil {
 		return nil, err
@@ -62,6 +66,9 @@ func (v *ZookeeperClusterValidator) ValidateUpdate(_ context.Context, oldObj, ne
 	}
 	errs := validateSpec(&newZK.Spec)
 	errs = append(errs, validateImmutable(&oldZK.Spec, &newZK.Spec)...)
+	if len(errs) == 0 {
+		errs = append(errs, v.checkExpansion(ctx, oldZK, newZK)...)
+	}
 	return nil, invalid(newZK, errs)
 }
 
@@ -101,6 +108,21 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 	var errs field.ErrorList
 	configPath := field.NewPath("spec", "config")
 	cfg := &spec.Config
+	if spec.Storage.Data.Size.Sign() <= 0 {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "storage", "data", "size"), spec.Storage.Data.Size.String(), "size must be positive"))
+	}
+	if log := spec.Storage.TransactionLog; log != nil && log.Size.Sign() <= 0 {
+		errs = append(errs, field.Invalid(field.NewPath("spec", "storage", "transactionLog", "size"), log.Size.String(), "size must be positive"))
+	}
+	if spec.Availability.Mode == "ZoneAware" {
+		for i, constraint := range spec.Scheduling.TopologySpreadConstraints {
+			if constraint.TopologyKey == corev1.LabelTopologyZone && constraint.WhenUnsatisfiable == corev1.DoNotSchedule {
+				errs = append(errs, field.Forbidden(field.NewPath("spec", "scheduling", "topologySpreadConstraints").Index(i), "ZoneAware already defines a hard zone constraint"))
+			}
+		}
+	} else if spec.Availability.MinDomains != nil {
+		errs = append(errs, field.Forbidden(field.NewPath("spec", "availability", "minDomains"), "requires ZoneAware mode"))
+	}
 
 	for i, secret := range spec.ImagePullSecrets {
 		path := field.NewPath("spec", "imagePullSecrets").Index(i).Child("name")
@@ -191,12 +213,14 @@ func validateImmutable(old, new *zkv1.ZookeeperClusterSpec) field.ErrorList {
 
 func validateVolumeImmutable(path *field.Path, old, new *zkv1.StorageVolumeSpec) field.ErrorList {
 	var errs field.ErrorList
-	if old.Size.Cmp(new.Size) != 0 ||
-		!equality.Semantic.DeepEqual(old.AccessModes, new.AccessModes) ||
+	if new.Size.Cmp(old.Size) < 0 || (old.Ephemeral && !old.Size.Equal(new.Size)) {
+		errs = append(errs, field.Invalid(path.Child("size"), new.Size.String(), "only persistent volume expansion is allowed"))
+	}
+	if !equality.Semantic.DeepEqual(old.AccessModes, new.AccessModes) ||
 		old.VolumeMode != new.VolumeMode ||
 		old.Ephemeral != new.Ephemeral {
 		errs = append(errs, field.Invalid(path, new,
-			"volume size, access modes, volume mode and storage type are immutable"))
+			"access modes, volume mode and storage type are immutable"))
 	}
 	if !optionalStringEqual(old.StorageClassName, new.StorageClassName) {
 		errs = append(errs, field.Invalid(path.Child("storageClassName"), new.StorageClassName,
@@ -228,4 +252,60 @@ func renderError(path *field.Path, cfg *zkv1.ConfigSpec, err error) *field.Error
 	default:
 		return field.Invalid(path, cfg, message)
 	}
+}
+
+// Check a representative existing PVC for each volume before committing an
+// irreversible size increase. Server dry-run honors storage admission without
+// granting the manager cluster-wide StorageClass permissions. The controller
+// still checks every claim at execution time (quota and policies can change).
+func (v *ZookeeperClusterValidator) checkExpansion(ctx context.Context, old, next *zkv1.ZookeeperCluster) field.ErrorList {
+	var errs field.ErrorList
+	check := func(volume, fieldName string, before, after *zkv1.StorageVolumeSpec) {
+		if before == nil || after == nil || after.Size.Cmp(before.Size) <= 0 {
+			return
+		}
+		path := field.NewPath("spec", "storage", fieldName, "size")
+		key := client.ObjectKey{Namespace: old.Namespace, Name: volume + "-" + build.PodName(old, 0)}
+		if v.Reader == nil || v.Client == nil {
+			errs = append(errs, field.InternalError(path, fmt.Errorf("PVC preflight client is not configured")))
+			return
+		}
+		// Retry only stale writes. Recheck ownership and deletion on each read.
+		for attempt := range 3 {
+			var pvc corev1.PersistentVolumeClaim
+			err := v.Reader.Get(ctx, key, &pvc)
+			if apierrors.IsNotFound(err) && attempt == 0 {
+				return
+			}
+			if err != nil {
+				errs = append(errs, field.InternalError(path, err))
+				return
+			}
+			if old.UID == "" || pvc.Labels[build.ClusterUIDLabel] != string(old.UID) {
+				errs = append(errs, field.Forbidden(path, "cannot verify ownership of PVC "+key.Name))
+				return
+			}
+			if !pvc.DeletionTimestamp.IsZero() {
+				errs = append(errs, field.Forbidden(path, "PVC "+key.Name+" is being deleted"))
+				return
+			}
+			if pvc.Spec.Resources.Requests.Storage().Cmp(after.Size) >= 0 {
+				return
+			}
+			original := pvc.DeepCopy()
+			pvc.Spec.Resources.Requests[corev1.ResourceStorage] = after.Size.DeepCopy()
+			err = v.Client.Patch(ctx, &pvc, client.MergeFromWithOptions(original, client.MergeFromWithOptimisticLock{}), client.DryRunAll)
+			if apierrors.IsConflict(err) {
+				continue
+			}
+			if err != nil {
+				errs = append(errs, field.Forbidden(path, fmt.Sprintf("PVC %s expansion preflight: %v", key.Name, err)))
+			}
+			return
+		}
+		errs = append(errs, field.InternalError(path, fmt.Errorf("PVC %s changed repeatedly during expansion preflight; retry the update", key.Name)))
+	}
+	check(build.DataVolumeName, "data", &old.Spec.Storage.Data, &next.Spec.Storage.Data)
+	check(build.TransactionLogVolumeName, "transactionLog", old.Spec.Storage.TransactionLog, next.Spec.Storage.TransactionLog)
+	return errs
 }

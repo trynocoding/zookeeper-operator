@@ -191,7 +191,7 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 		NodeSelector:              c.Spec.Scheduling.NodeSelector,
 		Tolerations:               c.Spec.Scheduling.Tolerations,
 		Affinity:                  podAffinity(c),
-		TopologySpreadConstraints: c.Spec.Scheduling.TopologySpreadConstraints,
+		TopologySpreadConstraints: podSpread(c),
 		PriorityClassName:         c.Spec.Scheduling.PriorityClassName,
 		ImagePullSecrets:          c.Spec.ImagePullSecrets,
 		Containers:                []corev1.Container{zk},
@@ -230,7 +230,36 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 	}
 }
 
+func podSpread(c *v1alpha1.ZookeeperCluster) []corev1.TopologySpreadConstraint {
+	constraints := c.Spec.Scheduling.TopologySpreadConstraints
+	if c.Spec.Availability.Mode != "ZoneAware" {
+		return constraints
+	}
+	domains := c.Spec.Availability.MinDomains
+	if domains == nil {
+		domains = ptr(int32(3))
+	}
+	return append(constraints[:len(constraints):len(constraints)], corev1.TopologySpreadConstraint{
+		MaxSkew: 1, MinDomains: domains, TopologyKey: corev1.LabelTopologyZone,
+		WhenUnsatisfiable: corev1.DoNotSchedule, LabelSelector: &metav1.LabelSelector{MatchLabels: SelectorLabels(c)},
+	})
+}
+
 func podAffinity(c *v1alpha1.ZookeeperCluster) *corev1.Affinity {
+	if c.Spec.Availability.Mode == "Strict" || c.Spec.Availability.Mode == "ZoneAware" {
+		affinity := c.Spec.Scheduling.Affinity.DeepCopy()
+		if affinity == nil {
+			affinity = &corev1.Affinity{}
+		}
+		if affinity.PodAntiAffinity == nil {
+			affinity.PodAntiAffinity = &corev1.PodAntiAffinity{}
+		}
+		anti := affinity.PodAntiAffinity
+		anti.RequiredDuringSchedulingIgnoredDuringExecution = append(anti.RequiredDuringSchedulingIgnoredDuringExecution, corev1.PodAffinityTerm{
+			TopologyKey: corev1.LabelHostname, LabelSelector: &metav1.LabelSelector{MatchLabels: SelectorLabels(c)},
+		})
+		return affinity
+	}
 	if c.Spec.Scheduling.Affinity != nil {
 		return c.Spec.Scheduling.Affinity
 	}

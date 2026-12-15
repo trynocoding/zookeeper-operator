@@ -3,6 +3,8 @@
   "type": "object",
   "required": ["webhook"],
   "properties": {
+    "highAvailability": {"type":"boolean"},
+    "replicaCount": {"type":"integer", "minimum":1},
     "webhook": {
       "type": "object",
       "required": ["certificates", "renewal"],

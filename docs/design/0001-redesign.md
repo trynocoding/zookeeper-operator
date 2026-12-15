@@ -26,7 +26,7 @@
 
 初始实现提供了 CRD、动态重配置、OnDelete、SSA、discovery 和条件状态。三节点复核确认健康路径可运行，也复现了扩缩容、恢复、滚动、准入和归属校验的缺口。[基线实验](0002-implementation-notes.md#10-三节点复核)与[修复验收](0003-quorum-safety.md#5-三节点回归验收)记录各自的证据。
 
-TLS、细粒度 ACL、`ZookeeperZnode`、ServiceMonitor、PrometheusRule、PVC 在线扩容和迁移工具仍属路线图。
+TLS、细粒度 ACL、`ZookeeperZnode`、ServiceMonitor、PrometheusRule 和迁移工具仍属路线图。
 
 ---
 
@@ -338,7 +338,7 @@ zk    3/3    3         zk-0    3.9.3    5m
   - `jvm.extraOptions` 不得覆盖 skipACL / superDigest；
   - ServiceMonitor / PrometheusRule 未实现时拒绝；
   - `paused` 与 `stopped` 互斥，`stopped` 要求持久卷，AdminServer Service 必须为 ClusterIP。PDB 用户下限由 CRD 校验为正数，经过调谐取用户下限与 quorum 安全下限的较大值；
-  - 存储容量、访问模式、卷模式、存储类、事务日志卷布局创建后不可变（更新时比较 old/new）。
+  - 持久卷容量只增不减，临时卷大小、访问模式、卷模式、存储类和事务日志卷布局创建后不可变。
 - **metadata-only 更新**（finalizer、审批注解）不重复校验旧 spec，避免历史对象无法删除或审批。
 - **证书与可用性**：Helm Chart 通过 Hook 安装自签 CA 和服务端证书，用 CronJob 在原 CA 下续签，不依赖 cert-manager。CA 更换必须先建立新旧 CA 的重叠信任。`failurePolicy: Fail`，证书缺失或服务不可用时 CR 写入被拒绝而不是绕过校验。见 [0004：Webhook 证书](0004-webhook-certificates.md)。
 - **暂未启用**：偶数副本 warning、镜像 tag 支持矩阵校验（后续里程碑）。
@@ -655,7 +655,7 @@ zookeeper-operator/
 - 验收：TLS 客户端可连接；错误证书被拒绝；无 `skipACL`；指标可见。
 
 ### M5 — 平台能力（1–2 周）
-- `ZookeeperZnode` CRD；discovery 契约完善；Helm chart / OLM bundle；文档与 runbook；PVC 在线扩容。
+- `ZookeeperZnode` CRD；discovery 契约完善；Helm chart / OLM bundle；文档与 runbook。
 - 验收：应用通过 discovery ConfigMap 连接；删除 Znode 后 chroot 被清理；`helm install` 一键部署。
 
 ### M6 — 硬化（持续）
@@ -690,7 +690,7 @@ zookeeper-operator/
 | reconfig 在分区/超时下的不确定性 | 先读 `/zookeeper/config` 确认真实结果，再做下一步；CAS；集成测试注入分区。 |
 | 新成员同步慢（大数据量） | readiness 门禁 + `syncTimeout`；observer-first 作为可选加速/安全模式。 |
 | operator 重启打断升级 | `status.operation` 持久化 phase；每步幂等；e2e 注入 kill。 |
-| PVC 不可变（storage class/size） | 创建后拒绝修改；M5 实现在线扩容；文档明确。 |
+| PVC 扩容 | 存储类不可变。在线扩容只增大已有 PVC，新成员按目标容量预建卷。 |
 | TLS keystore 格式 | M4 先支持用户提供 PKCS12；cert-manager 方案单独评估。 |
 | 镜像版本碎片化 | operator 维护支持矩阵；webhook 校验；e2e 跑 3.8/3.9。 |
 | 偶数副本 | 允许但 warning；文档解释 quorum 成本。 |

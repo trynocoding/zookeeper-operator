@@ -82,7 +82,7 @@ type ClusterReconciler struct {
 // +kubebuilder:rbac:groups=apps,resources=statefulsets,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=pods,verbs=get;list;watch;delete
 // +kubebuilder:rbac:groups=core,resources=pods/eviction,verbs=create
-// +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=core,resources=persistentvolumeclaims,verbs=get;list;watch;create;patch;delete
 // +kubebuilder:rbac:groups=core,resources=services;configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=core,resources=secrets,verbs=get;list;watch;create
 // +kubebuilder:rbac:groups=core,resources=events,verbs=create;patch
@@ -310,6 +310,20 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 			return r.fail(ctx, zk, obs, err)
 		}
 	}
+	if err := r.reconcileStorage(ctx, zk, obs, res.StatefulSet); err != nil {
+		budgetErr := r.tightenDisruptionBudget(ctx, zk, floor)
+		if apierrors.IsConflict(err) {
+			// Re-list and check ownership before retrying any write or scale step.
+			obs.storage.Status, obs.storage.Reason = metav1.ConditionUnknown, "ExpansionConflict"
+			obs.storage.Message = "PVC changed during expansion; retrying with a fresh observation"
+			if budgetErr != nil {
+				return r.fail(ctx, zk, obs, budgetErr)
+			}
+			return ctrl.Result{RequeueAfter: requeueFast}, r.updateStatus(ctx, zk, obs, res, currentOperation(zk))
+		}
+		obs.storage.Status, obs.storage.Reason, obs.storage.Message = metav1.ConditionFalse, "ExpansionFailed", err.Error()
+		return r.fail(ctx, zk, obs, errors.Join(err, budgetErr))
+	}
 	if err := r.apply(ctx, zk, res); err != nil {
 		return r.fail(ctx, zk, obs, err)
 	}
@@ -480,6 +494,9 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		}
 	}
 
+	if obs.storage != nil && obs.storage.Status != metav1.ConditionTrue && result.RequeueAfter == 0 {
+		result.RequeueAfter = requeueNormal
+	}
 	if err := r.updateStatus(ctx, zk, obs, res, op); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -489,6 +506,7 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 func (r *ClusterReconciler) checkpoint(ctx context.Context, zk *v1alpha1.ZookeeperCluster, update func(*v1alpha1.ZookeeperClusterStatus)) (ctrl.Result, error) {
 	old := zk.DeepCopy()
 	update(&zk.Status)
+	markUnobservedStorage(zk, &zk.Status.Conditions)
 	err := r.Status().Patch(ctx, zk, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 	return ctrl.Result{RequeueAfter: requeueFast}, err
 }
@@ -609,6 +627,9 @@ func (r *ClusterReconciler) apply(ctx context.Context, zk *v1alpha1.ZookeeperClu
 	for i, obj := range objects {
 		if obj == nil {
 			continue
+		}
+		if sts, ok := obj.(*appsv1.StatefulSet); ok && live[i] != nil {
+			sts.Spec.VolumeClaimTemplates = live[i].(*appsv1.StatefulSet).Spec.VolumeClaimTemplates
 		}
 		if err := r.applyOwnedObject(ctx, zk, obj, live[i]); err != nil {
 			return err
@@ -925,6 +946,7 @@ func (r *ClusterReconciler) updateStatusOnly(ctx context.Context, zk *v1alpha1.Z
 		Message:            "reconciliation is paused by spec.operation.paused",
 		ObservedGeneration: zk.Generation,
 	})
+	markUnobservedStorage(zk, &conditions)
 	zk.Status.Conditions = conditions
 	return ctrl.Result{}, r.Status().Patch(ctx, zk, client.MergeFrom(old))
 }

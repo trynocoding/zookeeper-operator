@@ -14,7 +14,7 @@
 - `ConfigHash` 必须覆盖 `zoo.cfg` 与 `logback.xml`；`revisionHash` 必须包含 config-hash，只排除 revision 自身。只改配置必须同时改变 config-hash 和 revision，否则滚动不会触发。
 - `reservedConfigKeys` 中的键（`server.*`、`clientPort`、`dataDir`、`dynamicConfigFile`、`reconfigEnabled`、`4lw.commands.whitelist`、`admin.*` 等）只能由渲染器写入。用户 `spec.config.extra` 命中保留键必须拒绝，且不得因大小写、空白或前缀差异绕过。
 - 安全默认值不得放宽：非 root、只读根文件系统、`drop: ALL`、`allowPrivilegeEscalation=false`、最小 4lw 白名单、不设置 `skipACL`、AdminServer 仅 ClusterIP、PVC 默认 `Retain`。
-- 存储不可变字段（size、accessModes、volumeMode、storageClassName、事务日志布局）必须保持；仅支持 filesystem 卷；不得为了“修复”而重建或改写已有 PVC 模板。
+- 持久卷 size 只增不减，扩容只能更新归属已验证的 PVC，必须使用乐观锁；emptyDir 大小、accessModes、volumeMode、storageClassName、事务日志布局不可变；仅支持 filesystem 卷；不得为了“修复”而重建或改写已有 PVC 模板。
 - 不得原地修改入参 CR 或共享 map/slice；需要修改时先 `DeepCopy`。资源构造只负责期望状态，不设置 ownerReference（由 controller 统一设置）。
 - label/selector 必须稳定；`ClusterUIDLabel` 只能来自 CR UID，不能伪造或用名称/前缀替代。
 - PDB 的 `minAvailable` 必须由已提交多数派推导，不能低于 quorum；发现渲染结果低于契约时应报告。

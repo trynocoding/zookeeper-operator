@@ -87,7 +87,7 @@ func main() {
 
 	if err := ctrl.NewWebhookManagedBy(mgr).
 		For(&v1alpha1.ZookeeperCluster{}).
-		WithValidator(&webhookv1alpha1.ZookeeperClusterValidator{}).
+		WithValidator(&webhookv1alpha1.ZookeeperClusterValidator{Reader: mgr.GetAPIReader(), Client: mgr.GetClient()}).
 		Complete(); err != nil {
 		logger.Error(err, "unable to create validating webhook")
 		os.Exit(1)

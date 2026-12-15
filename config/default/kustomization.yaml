@@ -6,3 +6,22 @@ resources:
   - ../rbac
   - ../manager
   - ../webhook
+
+# Derive the admission boundary from the workload RoleBinding.
+replacements:
+  - source:
+      kind: RoleBinding
+      name: zookeeper-operator-manager
+      fieldPath: metadata.namespace
+    targets:
+      - select:
+          kind: ValidatingWebhookConfiguration
+        fieldPaths:
+          - webhooks.0.namespaceSelector.matchLabels.[kubernetes.io/metadata.name]
+        options:
+          create: true
+      - select:
+          kind: Deployment
+          name: zookeeper-operator
+        fieldPaths:
+          - spec.template.spec.containers.[name=manager].env.[name=WATCH_NAMESPACE].value

@@ -20,6 +20,7 @@ import (
 )
 
 type observed struct {
+	storage         *metav1.Condition
 	sts             *appsv1.StatefulSet
 	pods            []corev1.Pod
 	client          ensemble.Client

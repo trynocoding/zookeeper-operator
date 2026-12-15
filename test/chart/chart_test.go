@@ -2,17 +2,23 @@ package chart
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
+	appsv1 "k8s.io/api/apps/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -151,7 +157,7 @@ func TestInvalidWebhookValuesFailRendering(t *testing.T) {
 }
 
 func TestRenderedWebhookMatchesGeneratedRules(t *testing.T) {
-	output := render(t, "--show-only", "templates/webhook.yaml")
+	output := render(t, "--show-only", "templates/webhook.yaml", "--set", "watchNamespace=tenant-a")
 	var rendered, source admissionv1.ValidatingWebhookConfiguration
 	manifest, err := os.ReadFile("../../config/webhook/manifests.yaml")
 	if err != nil {
@@ -170,10 +176,115 @@ func TestRenderedWebhookMatchesGeneratedRules(t *testing.T) {
 		if webhook.ClientConfig.Service == nil || webhook.ClientConfig.Service.Namespace != "customer-system" || !strings.HasPrefix(webhook.ClientConfig.Service.Name, "zk-customer-release-") || len(webhook.ClientConfig.CABundle) > 0 {
 			t.Fatalf("unexpected client config: %+v", webhook.ClientConfig)
 		}
+		source.Webhooks[i].NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "tenant-a"}}
 		source.Webhooks[i].ClientConfig.Service.Name = webhook.ClientConfig.Service.Name
 		source.Webhooks[i].ClientConfig.Service.Namespace = webhook.ClientConfig.Service.Namespace
 	}
 	if !reflect.DeepEqual(rendered.Webhooks, source.Webhooks) {
-		t.Fatal("the Helm Chart changes the generated Webhook configuration outside the Service identity")
+		t.Fatal("the Helm Chart changes the generated Webhook configuration outside the Service identity and namespace scope")
 	}
+}
+
+// Decode the resource of interest without matching fields in unrelated workloads.
+func renderedObject[T any](t *testing.T, output []byte, kind string) *T {
+	t.Helper()
+	dec := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader(output), 4096)
+	var result *T
+	for {
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err == io.EOF {
+			return result
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		var header metav1.TypeMeta
+		if err := json.Unmarshal(raw, &header); err != nil {
+			t.Fatal(err)
+		}
+		if header.Kind != kind {
+			continue
+		}
+		if result != nil {
+			t.Fatalf("multiple %s resources", kind)
+		}
+		result = new(T)
+		if err := json.Unmarshal(raw, result); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestManagerHA(t *testing.T) {
+	if out, err := renderResult(t, "--set", "highAvailability=true"); err == nil || !bytes.Contains(out, []byte("highAvailability requires replicaCount >= 2")) {
+		t.Fatalf("expected replica guard, got %v: %s", err, out)
+	}
+	defaults := render(t)
+	d := renderedObject[appsv1.Deployment](t, defaults, "Deployment")
+	if d == nil || d.Spec.Replicas == nil || *d.Spec.Replicas != 1 || d.Spec.Strategy.RollingUpdate != nil || d.Spec.Template.Spec.Affinity != nil || renderedObject[policyv1.PodDisruptionBudget](t, defaults, "PodDisruptionBudget") != nil {
+		t.Fatal("unexpected HA settings on the default manager")
+	}
+	output := render(t, "--set", "highAvailability=true,replicaCount=2")
+	d = renderedObject[appsv1.Deployment](t, output, "Deployment")
+	pdb := renderedObject[policyv1.PodDisruptionBudget](t, output, "PodDisruptionBudget")
+	if d == nil || d.Spec.Replicas == nil || *d.Spec.Replicas != 2 || pdb == nil || pdb.Namespace != d.Namespace || pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.String() != "1" {
+		t.Fatal("missing HA manager or invalid disruption budget")
+	}
+	rolling := d.Spec.Strategy.RollingUpdate
+	if rolling == nil || rolling.MaxSurge == nil || rolling.MaxSurge.String() != "0" || rolling.MaxUnavailable == nil || rolling.MaxUnavailable.String() != "1" {
+		t.Fatalf("unexpected strategy: %+v", rolling)
+	}
+	affinity := d.Spec.Template.Spec.Affinity
+	if affinity == nil || affinity.PodAntiAffinity == nil {
+		t.Fatal("missing manager anti-affinity")
+	}
+	terms := affinity.PodAntiAffinity.RequiredDuringSchedulingIgnoredDuringExecution
+	if len(terms) != 1 || terms[0].TopologyKey != corev1.LabelHostname {
+		t.Fatal(terms)
+	}
+	for _, sel := range []*metav1.LabelSelector{pdb.Spec.Selector, terms[0].LabelSelector} {
+		selector, err := metav1.LabelSelectorAsSelector(sel)
+		if err != nil || selector.Empty() || !selector.Matches(labels.Set(d.Spec.Template.Labels)) {
+			t.Fatalf("selector %v does not target manager: %v", sel, err)
+		}
+	}
+}
+
+func TestKustomizeWatchNamespace(t *testing.T) {
+	if _, err := exec.LookPath("kubectl"); err != nil {
+		t.Skip("kubectl required for Kustomize render")
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("../../config")); err != nil {
+		t.Fatal(err)
+	}
+	binding := filepath.Join(dir, "rbac/service_account.yaml")
+	data, err := os.ReadFile(binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defaultNamespace := []byte("namespace: default")
+	if bytes.Count(data, defaultNamespace) != 1 {
+		t.Fatal("expected a single default namespace in the manager RoleBinding fixture")
+	}
+	if err := os.WriteFile(binding, bytes.ReplaceAll(data, defaultNamespace, []byte("namespace: tenant-a")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.CommandContext(t.Context(), "kubectl", "kustomize", filepath.Join(dir, "default")).CombinedOutput()
+	if err != nil {
+		t.Fatalf("kustomize: %v %s", err, out)
+	}
+	d := renderedObject[appsv1.Deployment](t, out, "Deployment")
+	cfg := renderedObject[admissionv1.ValidatingWebhookConfiguration](t, out, "ValidatingWebhookConfiguration")
+	if d == nil || cfg == nil || len(cfg.Webhooks) != 1 || cfg.Webhooks[0].NamespaceSelector == nil || cfg.Webhooks[0].NamespaceSelector.MatchLabels[corev1.LabelMetadataName] != "tenant-a" {
+		t.Fatal("incorrect webhook namespace")
+	}
+	for _, c := range d.Spec.Template.Spec.Containers {
+		if c.Name == "manager" && slices.Contains(c.Args, "--watch-namespace=$(WATCH_NAMESPACE)") && slices.ContainsFunc(c.Env, func(v corev1.EnvVar) bool { return v.Name == "WATCH_NAMESPACE" && v.Value == "tenant-a" }) {
+			return
+		}
+	}
+	t.Fatal("manager does not watch tenant-a")
 }

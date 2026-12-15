@@ -48,6 +48,10 @@ desired 模板/静态配置正常应用；随后只定向重启 revision 不一�
 重建。`Manual` 策略仍要求新的 approval hash。若所有 Pod 都已滚到故障 revision，没有
 serving 的旧 revision 证据，需人工恢复。
 
+调度策略只约束 Pod 放置。默认 `Preferred` 使用软反亲和，用户指定 affinity 时采用用户配置。`Strict` 追加同集群成员间的 hostname 硬反亲和。`ZoneAware` 还按同一集群的选择器追加 zone 分布约束（`DoNotSchedule`、`maxSkew: 1`、`minDomains` 默认 3）。符合条件的 zone 少于下限时，全局最小值为 0，新建集群可能无法形成多数派。[Pod 拓扑分布约束](https://kubernetes.io/zh-cn/docs/concepts/scheduling-eviction/topology-spread-constraints/)
+
+调度策略变更沿用模板审批和滚动门禁。Pending 的加入者尚未同步，不能提交加入。替代 Pod 无法调度时，不能将它计为同步投票者。`TopologyReady` 只反映受管 Pod 的 nodeName 分布，不能证明跨区容灾或 ZooKeeper 多数派可用。
+
 Kubernetes PDB 按 Pod Ready 计数，无法区分 ZooKeeper 投票者与非投票者。成员数稳定时，
 Operator 根据已验证的同步投票者计算下限：
 
@@ -74,7 +78,7 @@ PDB 状态异步更新，不能替代 ZooKeeper 的运行时仲裁检查。
 
 | 领域 | 修复后的契约 |
 |---|---|
-| CRD 准入 | 静态 schema（类型、枚举、范围、长度、容量）由 CRD OpenAPI 约束承载；跨字段与不可变校验由 validating webhook 执行，不使用 CEL。PVC 模板中的容量、存储类、访问模式、卷模式和持久化布局创建后保持不变。仅支持文件系统卷。校验启用端口之间的冲突、运维开关组合及未实现的监控开关；PDB 用户下限由 CRD 校验为正数，调谐时只能提高安全下限。保留配置键和值必须经过验证与转义，避免覆盖渲染器管理的 ZooKeeper 属性。`metadata.name` 必须是 DNS-1035 label 且不超过 54 字符；`jvm.extraOptions` 每个元素必须是一个不含空白的参数，拒绝信息不回显值。webhook 不可用时按 `failurePolicy: Fail` 拒绝写入。 |
+| CRD 准入 | 静态 schema（类型、枚举、范围、长度、容量）由 CRD OpenAPI 约束承载；跨字段与不可变校验由 validating webhook 执行，不使用 CEL。CR 中持久卷请求容量只增不减，emptyDir 大小、存储类、访问模式、卷模式和持久化布局创建后保持不变。已有 StatefulSet 的卷模板保持原值，控制器单独扩容 PVC。仅支持文件系统卷。校验启用端口之间的冲突、运维开关组合及未实现的监控开关；PDB 用户下限由 CRD 校验为正数，调谐时只能提高安全下限。保留配置键和值必须经过验证与转义，避免覆盖渲染器管理的 ZooKeeper 属性。`metadata.name` 必须是 DNS-1035 label 且不超过 54 字符；`jvm.extraOptions` 每个元素必须是一个不含空白的参数，拒绝信息不回显值。webhook 不可用时按 `failurePolicy: Fail` 拒绝写入。 |
 | 子资源应用 | 先校验已存在对象的控制者 UID，在确认控制权后才能强制 SSA。无主同名对象报告冲突，接管应为显式操作。保留运行中的静态配置时，仅用校验后的配置内容和 Operator 管理的字段构造 Apply 请求，不提交读出的对象。遇到静态配置错误时，在工作负载资源写入前拒绝。 |
 | 删除与保留 | StatefulSet 和 Pod 删除遵循实际所有者链。PVC 使用稳定、可验证的 CR 归属记录和删除 UID 前置条件，同名、标签前缀及历史卷不足以授权删除。旧 PVC 的身份无法证实则保留并报告。缩容继续保留 PVC；扩容前遇到目标 ordinal 已有 PVC 时，即使是旧 StatefulSet，也必须确认该卷已标记当前 CR UID。 |
 | 管理身份 | 同 namespace 的凭据归属必须可验证。监听凭据事件，记录正在使用的凭据版本。丢失或被修改时报告明确条件，等待恢复原凭据。计划轮换需要独立协议，避免凭据变化与成员操作交叉。命名空间作用域部署使用相应范围的 RBAC。AdminServer 默认保留在集群内部。 |
@@ -82,16 +86,23 @@ PDB 状态异步更新，不能替代 ZooKeeper 的运行时仲裁检查。
 
 ## 5. 三节点回归验收
 
-使用三个故障域，每域部署一个 ZooKeeper Pod。通过客户端持续写入并记录错误、最长失败窗口、ZooKeeper 配置版本、Pod UID 和 PVC UID。每个故障实验使用独立的 CR。验证结束后重新读取写入的数据。
+默认使用三个故障域，每域部署一个 ZooKeeper Pod。调度场景按表中条件调整节点和可用区数量。通过客户端持续写入并记录错误、最长失败窗口、ZooKeeper 配置版本、Pod UID 和 PVC UID。每个故障实验使用独立的 CR。验证结束后重新读取写入的数据。
 
 | 注入或操作 | 通过条件 |
 |---|---|
 | `1→2`，以及 `3→5` 时阻塞第 4 个 Pod | Pod 先启动。加入者无法同步时配置版本不前进，第 5 个成员保持未提交。 |
+| `ZoneAware` 从 3 扩到 5，只有三个可用 hostname | 第 4 个 Pod Pending 时，已提交成员仍为原三名，不提前启动第 5 个。补足节点后逐个同步、加入。 |
+| 新建五副本，两个符合条件的 zone，`minDomains=3` | 每区最多调度一个成员，无法形成多数派，`TopologyReady=False`。补足第三个 zone 和足够的独立节点后复查分布与同步状态。 |
+| `Strict` 下三节点各有一个同步投票者，无备用节点，drain 其中一台 | 第一次驱逐后替代 Pod 无处调度，剩余两票同步时预算阻止再次驱逐。恢复可调度节点后等待成员重新同步。 |
+| 从 `ZoneAware` 切回 `Preferred` 并清除 `minDomains` | 按审批策略更新模板，移除 Operator 追加的硬反亲和与 zone 约束，保留用户 affinity 和分布约束。 |
 | 重配置提交和编排操作之间重启 Operator | 按观测确认已发生的变更，继续正确阶段。不存在重复移除，缩容前观察到 quorum 写入成功。 |
 | 三节点停止后将期望副本改为一，或同时调整模板 | 恢复原成员并能读取旧数据后才调谐新目标。缺少恢复记录时明确阻塞。 |
 | 等待手动审批期间执行 Eviction，同时在线修改 AdminServer 端口 | 替代 Pod 加载旧 revision。审批后先按正在运行的端口观测，再按顺序完成滚动。 |
 | 只有两名在线投票者和一个 Ready 非投票 Pod | Operator 保留投票者。不可用期间条件持续反映当前故障。 |
 | StatefulSet 同名归属冲突，PVC 名称与标签相同 | 外部对象 UID、资源内容和数据保持。仅删除明确属于测试 CR 的对象。 |
+| 持久卷在线扩容 | 对开启 `allowVolumeExpansion` 且支持在线扩容的存储分别增大数据卷和事务日志卷。检查已有 StatefulSet 模板不变、Pod 不因容量变更重启，活动 PVC 全部 Bound、实际容量达标且文件系统扩容完成后才报告 `StorageReady=True`。拒绝缩容及修改 emptyDir 大小。 |
+| 扩容冲突与恢复 | 预检只检查每种增大卷的 ordinal 0，首次读取不存在则跳过。每次读取都先校验归属并拒绝删除中的 PVC，已有请求容量达标则跳过 dry-run。版本冲突时重新读取，最多尝试三次。控制器遇到版本冲突重新调谐，不将冲突记为扩容失败。检查同名外部卷不被改写、活动或恢复卷缺失时不补建，扩副本时按新容量预留新增卷。 |
+| 扩容时 PVC 开始删除 | 首次读取或冲突重试时发现删除标记，拒绝对应容量字段的更新，不再发起 dry-run。准入后活动卷开始删除时，控制器拒绝扩容该卷并报告 `StorageReady=False/ExpansionFailed`。 |
 | 修改不可变卷字段、配置保留键或 PDB 下限 | API 拒绝非法存储、保留键和小于 1 的 PDB 用户下限。正数下限可以随扩缩容提交，但直接修改 CR 与 `/scale` 都不能降低实际 PDB 的安全下限。 |
 | 3 个 Pod Ready，只有 2 个投票者同步 | PDB `minAvailable=3`，drain/Eviction 被阻止；不驱逐已同步投票者。 |
 | 3 个投票成员仅 1 个 Ready，另外的运行中 Pod 仍可能投票 | Eviction API 拒绝驱逐运行中的 NotReady Pod，即使 `disruptionsAllowed=0`。 |

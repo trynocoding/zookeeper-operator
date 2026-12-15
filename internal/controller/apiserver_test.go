@@ -12,7 +12,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
+	storagev1 "k8s.io/api/storage/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -22,6 +24,7 @@ import (
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
+	webhook "github.com/zookeeper-operator/zookeeper-operator/internal/webhook/v1alpha1"
 )
 
 func TestAPIServer(t *testing.T) {
@@ -50,6 +53,9 @@ func TestAPIServer(t *testing.T) {
 	})
 	cfg.Timeout = 10 * time.Second
 	scheme := testScheme(t)
+	if err := storagev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
 	if err := policyv1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +67,7 @@ func TestAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &ClusterReconciler{Client: kube, Scheme: scheme, ClusterDomain: "cluster.local"}
+	t.Run("retry expansion conflict", func(t *testing.T) { testExpansionConflict(t, r) })
 	t.Run("apply pinned config through resize and recovery", func(t *testing.T) { testApplyPinnedConfig(t, r) })
 	t.Run("block drain below verified quorum", func(t *testing.T) { testNotReadyEviction(t, r) })
 	t.Run("protect disruption budget when JAAS accounts are missing", func(t *testing.T) {
@@ -293,6 +300,9 @@ func testFinalizerPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 		t.Fatal(err)
 	}
 
+	if mode, _, err := unstructured.NestedString(obj.Object, "spec", "availability", "mode"); err != nil || mode != "Preferred" {
+		t.Fatalf("omitted availability defaulted to %q: %v", mode, err)
+	}
 	key := client.ObjectKeyFromObject(obj)
 	var fetched v1alpha1.ZookeeperCluster
 	t.Cleanup(func() {
@@ -499,4 +509,138 @@ func testNotReadyEviction(t *testing.T, r *ClusterReconciler) {
 	if err := evict(); err != nil {
 		t.Fatalf("control eviction with currentHealthy == desiredHealthy should pass: %v", err)
 	}
+}
+
+// Change the live PVC between the controller's List and Patch. Let the API
+// server enforce the actual resourceVersion precondition.
+type concurrentClaimWriter struct {
+	client.Client
+	changed bool
+}
+
+func (w *concurrentClaimWriter) Patch(ctx context.Context, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+	if _, ok := obj.(*corev1.PersistentVolumeClaim); ok && !w.changed {
+		var current corev1.PersistentVolumeClaim
+		if err := w.Get(ctx, client.ObjectKeyFromObject(obj), &current); err != nil {
+			return err
+		}
+		current.Labels["changed"] = "true"
+		if err := w.Update(ctx, &current); err != nil {
+			return err
+		}
+		w.changed = true
+	}
+	return w.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func testExpansionConflict(t *testing.T, r *ClusterReconciler) {
+	ctx := t.Context()
+	zk := testZk(1)
+	zk.Name = "growth"
+	zk.Spec.Storage.Data.Size = resource.MustParse("1Gi")
+	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "grow"}, Provisioner: "test.example.org", AllowVolumeExpansion: boolPtr(true)}
+	zk.Spec.Storage.Data.StorageClassName = &sc.Name
+	if err := r.Create(ctx, sc); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Create(ctx, zk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcile(ctx, zk); err != nil {
+		t.Fatal(err)
+	}
+	claim := ownedClaim("data-growth-0", zk.Namespace, map[string]string{build.ClusterUIDLabel: string(zk.UID)})
+	claim.Spec.StorageClassName = &sc.Name
+	claim.Spec.VolumeName = "test-pv"
+	claim.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce}
+	claim.Spec.Resources.Requests = corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}
+	if err := r.Create(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	claim.Status.Phase = corev1.ClaimBound
+	claim.Status.Capacity = claim.Spec.Resources.Requests.DeepCopy()
+	if err := r.Status().Update(ctx, claim); err != nil {
+		t.Fatal(err)
+	}
+	// Grow the CR only after the API server has stored the immutable 1Gi template.
+	if err := r.Get(ctx, client.ObjectKeyFromObject(zk), zk); err != nil {
+		t.Fatal(err)
+	}
+	zk.Spec.Storage.Data.Size = resource.MustParse("2Gi")
+	if err := r.Update(ctx, zk); err != nil {
+		t.Fatal(err)
+	}
+	writer := &concurrentClaimWriter{Client: r.Client}
+	controller := &ClusterReconciler{Client: writer, Scheme: r.Scheme, ClusterDomain: r.ClusterDomain}
+	result, err := controller.reconcile(ctx, zk)
+	if err != nil || !writer.changed || result.RequeueAfter != requeueFast {
+		t.Fatalf("changed=%t result=%v err=%v", writer.changed, result, err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(zk), zk); err != nil {
+		t.Fatal(err)
+	}
+	c := meta.FindStatusCondition(zk.Status.Conditions, ConditionStorageReady)
+	if c == nil || c.Reason != "ExpansionConflict" || zk.Status.Operation.Phase == v1alpha1.OperationPhaseFailed || meta.IsStatusConditionTrue(zk.Status.Conditions, ConditionDegraded) {
+		t.Fatalf("unexpected status: %+v", zk.Status)
+	}
+	if _, err := controller.reconcile(ctx, zk); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Get(ctx, client.ObjectKeyFromObject(claim), claim); err != nil {
+		t.Fatal(err)
+	}
+	if claim.Spec.Resources.Requests.Storage().String() != "2Gi" || claim.Labels["changed"] != "true" {
+		t.Fatal(claim)
+	}
+	var sts appsv1.StatefulSet
+	if err := r.Get(ctx, client.ObjectKeyFromObject(zk), &sts); err != nil {
+		t.Fatal(err)
+	}
+	templates := sts.Spec.VolumeClaimTemplates
+	if len(templates) != 1 || templates[0].Spec.Resources.Requests.Storage().String() != "1Gi" {
+		t.Fatalf("expansion changed the StatefulSet claim template: %v", templates)
+	}
+
+	t.Run("deletion between preflight and reconciliation", func(t *testing.T) {
+		if err := r.Get(ctx, client.ObjectKeyFromObject(zk), zk); err != nil {
+			t.Fatal(err)
+		}
+		next := zk.DeepCopy()
+		next.Spec.Storage.Data.Size = resource.MustParse("3Gi")
+		validator := webhook.ZookeeperClusterValidator{Reader: r.Client, Client: r.Client}
+		if _, err := validator.ValidateUpdate(ctx, zk, next); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Update(ctx, next); err != nil {
+			t.Fatal(err)
+		}
+		claim.Finalizers = append(claim.Finalizers, "test.example.org/hold")
+		if err := r.Update(ctx, claim); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Delete(ctx, claim); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.reconcile(ctx, next); err == nil || !strings.Contains(err.Error(), "is being deleted") {
+			t.Fatalf("expected deletion to block expansion, got %v", err)
+		}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(next), next); err != nil {
+			t.Fatal(err)
+		}
+		condition := meta.FindStatusCondition(next.Status.Conditions, ConditionStorageReady)
+		if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != "ExpansionFailed" || condition.ObservedGeneration != next.Generation {
+			t.Fatalf("unexpected storage condition: %v", condition)
+		}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(claim), claim); err != nil {
+			t.Fatal(err)
+		}
+		if claim.Spec.Resources.Requests.Storage().String() != "2Gi" {
+			t.Fatal("terminating claim was expanded")
+		}
+		larger := next.DeepCopy()
+		larger.Spec.Storage.Data.Size = resource.MustParse("4Gi")
+		if _, err := validator.ValidateUpdate(ctx, next, larger); !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), "is being deleted") {
+			t.Fatalf("expected preflight to reject terminating claim, got %v", err)
+		}
+	})
 }

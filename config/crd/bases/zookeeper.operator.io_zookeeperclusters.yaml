@@ -64,6 +64,28 @@ spec:
               validation is performed by the admission webhook so the CRD stays installable
               on Kubernetes versions without CEL cost-budget support.
             properties:
+              availability:
+                default: {}
+                description: Availability configures failure-domain constraints.
+                properties:
+                  minDomains:
+                    description: MinDomains is the minimum zone count for ZoneAware
+                      (default 3).
+                    format: int32
+                    maximum: 255
+                    minimum: 2
+                    type: integer
+                  mode:
+                    default: Preferred
+                    description: |-
+                      Mode defaults to soft host separation. Strict requires distinct hosts.
+                      ZoneAware additionally spreads members across zones.
+                    enum:
+                    - Preferred
+                    - Strict
+                    - ZoneAware
+                    type: string
+                type: object
               clientAuth:
                 description: |-
                   ClientAuth requires JAAS/SASL DIGEST-MD5 for all client znode operations.
@@ -1696,9 +1718,8 @@ spec:
                         - type: integer
                         - type: string
                         default: 20Gi
-                        description: |-
-                          Size is the requested volume size. Ignored when Ephemeral is true except as the
-                          emptyDir size limit.
+                        description: Size is the PVC storage request (grow only) or
+                          immutable emptyDir size limit.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       storageClassName:
@@ -1746,9 +1767,8 @@ spec:
                         - type: integer
                         - type: string
                         default: 20Gi
-                        description: |-
-                          Size is the requested volume size. Ignored when Ephemeral is true except as the
-                          emptyDir size limit.
+                        description: Size is the PVC storage request (grow only) or
+                          immutable emptyDir size limit.
                         pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                         x-kubernetes-int-or-string: true
                       storageClassName:

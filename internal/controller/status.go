@@ -18,6 +18,8 @@ import (
 )
 
 const (
+	ConditionStorageReady       = "StorageReady"
+	ConditionTopologyReady      = "TopologyReady"
 	ConditionAvailable          = "Available"
 	ConditionProgressing        = "Progressing"
 	ConditionDegraded           = "Degraded"
@@ -108,7 +110,39 @@ func (r *ClusterReconciler) computeStatus(
 	status.Selector = labels.SelectorFromSet(build.SelectorLabels(zk)).String()
 
 	status.Conditions = r.conditions(zk, obs, res, status.Operation)
+	if !zk.Spec.Operation.Stopped && obs.sts != nil {
+		placement := metav1.Condition{Type: ConditionTopologyReady, ObservedGeneration: zk.Generation, Status: metav1.ConditionTrue, Reason: "DistinctNodes", Message: "members are scheduled on distinct nodes"}
+		nodes := map[string]bool{}
+		for _, pod := range obs.pods {
+			node := pod.Spec.NodeName
+			if node != "" {
+				nodes[node] = true
+			}
+		}
+		if len(nodes) < len(obs.pods) || int32(len(nodes)) < zk.Spec.Replicas {
+			placement.Status = metav1.ConditionFalse
+			placement.Reason = "InsufficientDistinctNodes"
+			placement.Message = fmt.Sprintf("%d distinct nodes for %d desired members", len(nodes), zk.Spec.Replicas)
+		}
+		meta.SetStatusCondition(&status.Conditions, placement)
+	} else {
+		meta.RemoveStatusCondition(&status.Conditions, ConditionTopologyReady)
+	}
 	return status
+}
+
+// Preserve the last observation within a generation, including during checkpoints.
+func markUnobservedStorage(zk *v1alpha1.ZookeeperCluster, conditions *[]metav1.Condition) {
+	if zk.Spec.Operation.Stopped || len(expectedVolumeNames(zk)) == 0 {
+		meta.RemoveStatusCondition(conditions, ConditionStorageReady)
+		return
+	}
+	if c := meta.FindStatusCondition(*conditions, ConditionStorageReady); c != nil && c.ObservedGeneration != zk.Generation {
+		meta.SetStatusCondition(conditions, metav1.Condition{
+			Type: ConditionStorageReady, Status: metav1.ConditionUnknown, ObservedGeneration: zk.Generation,
+			Reason: "PendingObservation", Message: "PVC capacity has not been checked for this generation",
+		})
+	}
 }
 
 func observedReplicas(obs *observed) int32 {
@@ -247,7 +281,14 @@ func (r *ClusterReconciler) conditions(
 		ObservedGeneration: generation,
 	})
 
-	progressing := zk.Status.ObservedGeneration != generation || opActive || !configReady
+	if obs.storage != nil {
+		meta.SetStatusCondition(&conditions, *obs.storage)
+	} else {
+		markUnobservedStorage(zk, &conditions)
+	}
+	storage := meta.FindStatusCondition(conditions, ConditionStorageReady)
+	storagePending := storage != nil && storage.Status != metav1.ConditionTrue
+	progressing := zk.Status.ObservedGeneration != generation || opActive || !configReady || storagePending
 	progressReason := "Stable"
 	progressMessage := "cluster is at the desired revision"
 	if opActive {
@@ -256,6 +297,8 @@ func (r *ClusterReconciler) conditions(
 	} else if zk.Status.ObservedGeneration != generation {
 		progressReason = "Reconciling"
 		progressMessage = "processing a new spec generation"
+	} else if storagePending {
+		progressReason, progressMessage = storage.Reason, storage.Message
 	} else if !configReady {
 		progressReason = "RolloutPending"
 		progressMessage = "waiting for all pods to use the current configuration"
