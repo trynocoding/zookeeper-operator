@@ -1,6 +1,6 @@
 # ZooKeeper Operator 示例
 
-先按[快速开始](../../README.md#快速开始)部署 Operator。以下命令从仓库根目录执行，使用 `default` 命名空间和 Bash；等待和 TLS 示例还用到 `jq`，TLS 示例另需 `openssl`。
+首次安装见[快速开始](../../README.md#快速开始)。如果已经创建了快速开始中的 `zk`，请直接使用下面的等待函数并跳过基础示例的 `kubectl apply`，避免把存储类从 `standard` 改回 `local-path`。以下命令从仓库根目录执行，使用 `default` 命名空间和 Bash；等待和 TLS 示例还用到 `jq`，TLS 示例另需 `openssl`。
 
 每个 YAML 的 `metadata.name` 都不同。**每次只应用一个示例**，不要 `kubectl apply -f config/samples/`：有的示例需要先准备 Secret，有的使用较多资源或会暴露端口。大多数示例显式使用 `local-path`；没有这个 StorageClass 时，应用前改成集群实际提供的名称。TLS、JAAS、NodePort 和私有仓库示例使用默认 StorageClass；集群没有默认类时须显式填写。卷布局创建后不可更改。
 
@@ -9,7 +9,7 @@
 | [`zk_v1alpha1_zookeepercluster.yaml`](zk_v1alpha1_zookeepercluster.yaml) | 3 节点起步；[在线扩缩容和自动滚动](#在线扩缩容和自动滚动) |
 | [`zk_production.yaml`](zk_production.yaml) | 5 节点、独立事务日志卷、固定堆、PDB；每个副本使用 20Gi + 10Gi |
 | [`zk_production_small.yaml`](zk_production_small.yaml) | 资源较少的环境：3 节点、每个副本使用 2Gi + 1Gi |
-| [`zk_single_node_dev.yaml`](zk_single_node_dev.yaml) | 单节点、临时卷；Pod 重建会丢数据，[默认不允许有停机的滚动](../../README.md#单节点和双节点) |
+| [`zk_single_node_dev.yaml`](zk_single_node_dev.yaml) | 单节点、临时卷；Pod 重建会丢数据，[默认不允许有停机的滚动](../../docs/operations.md#单节点和双节点) |
 | [`zk_manual_upgrade.yaml`](zk_manual_upgrade.yaml) | [手动审批滚动](#手动审批滚动) |
 | [`zk_paused.yaml`](zk_paused.yaml) | [暂停调谐和恢复](#暂停调谐和恢复) |
 | [`zk_stopped.yaml`](zk_stopped.yaml) | [计划停机和原地恢复](#计划停机和原地恢复) |
@@ -53,11 +53,13 @@ wait_ready() {
 
 ## 在线扩缩容和自动滚动
 
-先在基础集群写一个测试 znode，再在线扩到 5、缩回 3。不要直接修改 StatefulSet 的副本数。
+先在基础集群写一个测试 znode，再在线扩到 5、缩回 3。请先确认资源和存储可支持五个成员。不要直接修改 StatefulSet 的副本数。
 
 ```bash
 kubectl apply -f config/samples/zk_v1alpha1_zookeepercluster.yaml
 wait_ready zk
+# 确认通过 Service 可以列出根目录后，再执行下一条写入
+kubectl -n default exec zk-0 -c zookeeper -- zkCli.sh -server zk-client:2181 ls /
 kubectl -n default exec zk-0 -c zookeeper -- zkCli.sh -server zk-client:2181 create /demo-scale kept
 
 kubectl -n default scale zk/zk --replicas=5
@@ -156,7 +158,7 @@ wait_ready zk-stopped
 kubectl -n default exec zk-stopped-0 -c zookeeper -- zkCli.sh -server zk-stopped-client:2181 get /demo-stop
 ```
 
-应读到 `kept`。如果已经删除了 CR，请按[数据保留与恢复](../../README.md#数据保留与恢复)核对原成员和卷，不要直接重建同名集群来尝试接管。
+应读到 `kept`。如果已经删除了 CR，请按[数据保留与恢复](../../docs/recovery.md)核对原成员和卷，不要直接重建同名集群来尝试接管。
 
 ## LoadBalancer 和外部地址发现
 
@@ -187,11 +189,11 @@ kubectl -n default get svc zk-nodeport-client -o jsonpath='{.spec.ports[?(@.name
 kubectl get nodes -o wide
 ```
 
-从能访问节点的机器运行 `zkCli.sh -server '节点IP:分配的NodePort' ls /`，用实际节点 IP 和端口替换参数。不要用 `节点IP:2181`。节点地址与端口必须对客户端可达；kind 的节点容器 IP 不一定能从宿主机访问。NodePort 不会填充 `status.endpoints.external` 或 `ZOOKEEPER_EXTERNAL`，内部连接串仍可从 discovery 获取。此示例是明文连接，不要开放到公网。
+从能访问节点的机器运行 `zkCli.sh -server '节点IP:30281' ls /`，示例固定申请 30281，运行前确认端口可用。若修改或省略 nodePort，使用 Service 实际分配的端口。不要用 `节点IP:2181`。节点地址与端口必须对客户端可达；kind 的节点容器 IP 不一定能从宿主机访问。NodePort 不会填充 `status.endpoints.external` 或 `ZOOKEEPER_EXTERNAL`，内部连接串仍可从 discovery 获取。此示例是明文连接，不要开放到公网。
 
 ## 客户端 TLS 和证书续期
 
-这个示例创建独立集群 `zk-tls`，不会修改基础集群 `zk`。以下使用临时测试 CA；如果已有证书，直接按[证书配置](../../README.md#为客户端启用-tls)创建不可变 Secret。默认 SAN 是 `zk-tls-client.default.svc.cluster.local`；修改集群域或命名空间时也要改这里。
+这个示例创建独立集群 `zk-tls`，不会修改基础集群 `zk`。以下使用临时测试 CA；如果已有证书，直接按[证书配置](../../docs/configuration.md#为客户端启用-tls)创建不可变 Secret。默认 SAN 是 `zk-tls-client.default.svc.cluster.local`；修改集群域或命名空间时也要改这里。
 
 ```bash
 tls_dir=$(mktemp -d)
@@ -242,7 +244,7 @@ kubectl -n default get pods -l app.kubernetes.io/instance=zk-tls \
 zk_tls get /demo-tls
 ```
 
-三行 Pod 输出都应是 `zk-tls-server-v2`，读操作应返回 `kept`。确认无其他用户引用后再删除旧 Secret。TLS 只保护客户端连接，不加密成员之间的流量，也不要求客户端证书。[更多限制](../../README.md#为客户端启用-tls)
+三行 Pod 输出都应是 `zk-tls-server-v2`，读操作应返回 `kept`。确认无其他用户引用后再删除旧 Secret。TLS 只保护客户端连接，不加密成员之间的流量，也不要求客户端证书。[更多限制](../../docs/configuration.md#为客户端启用-tls)
 
 ## 客户端 JAAS 认证
 

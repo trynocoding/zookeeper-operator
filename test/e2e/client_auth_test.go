@@ -41,9 +41,7 @@ var _ = Describe("JAAS client auth", Serial, func() {
 		name := create(ctx, cr)
 		waitMembers(ctx, name, 3) // ConfigurationReady requires the Operator to have read /zookeeper/config.
 		installJAASFiles(ctx)
-		cli := func(flags string, args ...string) (string, error) {
-			return jaasCLI(ctx, name+"-client"+clusterDNS+":2181", flags, args...)
-		}
+		cli := readyJAASClient(ctx, name+"-client"+clusterDNS+":2181", "")
 
 		By("doing real znode operations with valid, invalid, and omitted JAAS credentials")
 		out, err := cli(jaasClientFlags, "create", jaasPath, jaasValue)
@@ -104,9 +102,7 @@ var _ = Describe("JAAS client auth", Serial, func() {
 		// ConfigurationReady requires the Operator to complete a TLS and a SASL handshake.
 		waitMembers(ctx, name, 3)
 		installJAASFiles(ctx)
-		cli := func(flags string, args ...string) (string, error) {
-			return jaasCLI(ctx, net.JoinHostPort(server, "2282"), flags+" "+jaasTLSFlags, args...)
-		}
+		cli := readyJAASClient(ctx, net.JoinHostPort(server, "2282"), jaasTLSFlags)
 
 		By("doing znode operations over TLS with JAAS credentials")
 		out, err := cli(jaasClientFlags, "create", jaasPath, jaasValue)
@@ -203,6 +199,22 @@ func installJAASFile(ctx context.Context, file, password string) {
 	jaas := fmt.Sprintf(`Client { org.apache.zookeeper.server.auth.DigestLoginModule required username=%q password=%q; };`, jaasTestUser, password)
 	_, err := kubectl(ctx, strings.NewReader(jaas), "exec", "-i", clientPod, "--", "sh", "-c", `umask 077; cat > "/tmp/$1"`, "jaas", file)
 	Expect(err).NotTo(HaveOccurred())
+}
+
+// waitMembers observes the ensemble, but the client Pod may still see a
+// refused Service connection. Retry only a read before the one-shot create.
+func readyJAASClient(ctx context.Context, endpoint, tlsFlags string) func(string, ...string) (string, error) {
+	GinkgoHelper()
+	By("waiting for an authenticated read through the client Service")
+	flagsFor := func(flags string) string { return strings.TrimSpace(flags + " " + tlsFlags) }
+	Eventually(ctx, func(g Gomega, ctx context.Context) {
+		out, err := jaasCLI(ctx, endpoint, flagsFor(jaasClientFlags), "stat", "/zookeeper")
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(out).To(ContainSubstring("cZxid = "))
+	}).WithTimeout(time.Minute).WithPolling(poll).Should(Succeed())
+	return func(flags string, args ...string) (string, error) {
+		return jaasCLI(ctx, endpoint, flagsFor(flags), args...)
+	}
 }
 
 // jaasCLI runs zkCli.sh against an endpoint with the given JVM flags. Every run
