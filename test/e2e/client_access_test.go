@@ -22,6 +22,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	zkapi "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 )
@@ -46,16 +47,16 @@ var _ = Describe("Client access", Serial, func() {
 		Expect(nodes).To(HaveLen(3))
 	}, Label("smoke"))
 
-	sampleSpec("zk_service_nodeport.yaml", "serves client traffic on the allocated NodePort without advertising it in discovery", func(ctx SpecContext, cr *unstructured.Unstructured) {
+	sampleSpec("zk_service_nodeport.yaml", "serves client traffic on a planned NodePort without advertising it in discovery", func(ctx SpecContext, cr *unstructured.Unstructured) {
 		name := create(ctx, cr)
 		waitMembers(ctx, name, 3)
 		service := get(Default, ctx, name+"-client", &corev1.Service{})
 		Expect(service.Spec.Type).To(Equal(corev1.ServiceTypeNodePort))
 		Expect(service.Spec.Ports).To(ConsistOf(And(HaveField("Name", "client"), HaveField("Port", int32(2181)))))
 		port := service.Spec.Ports[0].NodePort
-		Expect(port).To(BeNumerically(">", 0))
+		Expect(port).To(Equal(int32(30281)))
 
-		By("reading and writing through the client Pod's node address and allocated port")
+		By("reading and writing through the client Pod's node address and planned port")
 		nodeIP := get(Default, ctx, clientPod, &corev1.Pod{}).Status.HostIP
 		Expect(nodeIP).NotTo(BeEmpty())
 		plainRoundTripAt(ctx, net.JoinHostPort(nodeIP, strconv.Itoa(int(port))))
@@ -64,6 +65,51 @@ var _ = Describe("Client access", Serial, func() {
 		Expect(discovery(Default, ctx, name)).To(And(
 			HaveKeyWithValue("ZOOKEEPER", name+"-client"+clusterDNS+":2181"), Not(HaveKey("ZOOKEEPER_EXTERNAL")),
 		))
+
+		By("keeping the existing listener when the new port is occupied")
+		reserved := &corev1.Service{}
+		reserved.Name, reserved.Namespace = "reserved-port", namespace
+		reserved.Spec.Type = corev1.ServiceTypeNodePort
+		reserved.Spec.Ports = []corev1.ServicePort{{Port: 2181, NodePort: 30282}}
+		Expect(kube.Create(ctx, reserved)).To(Succeed())
+		DeferCleanup(func(ctx SpecContext) {
+			Expect(client.IgnoreNotFound(kube.Delete(ctx, reserved))).To(Succeed())
+		})
+
+		members := podUIDs(Default, ctx, name)
+		patch(ctx, name, `{"spec":{"services":{"client":{"nodePort":30282}}}}`)
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			op := get(g, ctx, name, &zkapi.ZookeeperCluster{}).Status.Operation
+			g.Expect(op.Phase).To(Equal(zkapi.OperationPhaseFailed))
+			g.Expect(op.Message).To(ContainSubstring("30282"))
+		}).WithTimeout(time.Minute).WithPolling(poll).Should(Succeed())
+		Expect(get(Default, ctx, name+"-client", &corev1.Service{}).Spec.Ports[0].NodePort).To(Equal(port))
+		value, err := probe(ctx, net.JoinHostPort(nodeIP, strconv.Itoa(int(port))), "-mode", "check")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(value).To(Equal("0"))
+
+		By("retrying the requested port after it becomes free without restarting members")
+		Expect(kube.Delete(ctx, reserved)).To(Succeed())
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			g.Expect(get(g, ctx, name+"-client", &corev1.Service{}).Spec.Ports[0].NodePort).To(Equal(int32(30282)))
+		}).WithTimeout(time.Minute).WithPolling(poll).Should(Succeed())
+		waitMembers(ctx, name, 3)
+		updated := get(Default, ctx, name+"-client", &corev1.Service{})
+		Expect(updated.UID).To(Equal(service.UID))
+		Eventually(ctx, func(g Gomega, ctx context.Context) {
+			value, err := probe(ctx, net.JoinHostPort(nodeIP, "30282"), "-mode", "check")
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(value).To(Equal("0"))
+		}).WithTimeout(time.Minute).WithPolling(poll).Should(Succeed())
+
+		By("releasing the port and requesting automatic allocation")
+		patch(ctx, name, `{"spec":{"services":{"client":{"type":"ClusterIP","nodePort":null}}}}`)
+		waitMembers(ctx, name, 3)
+		Expect(get(Default, ctx, name+"-client", &corev1.Service{}).Spec.Ports[0].NodePort).To(BeZero())
+		patch(ctx, name, `{"spec":{"services":{"client":{"type":"NodePort"}}}}`)
+		waitMembers(ctx, name, 3)
+		Expect(get(Default, ctx, name+"-client", &corev1.Service{}).Spec.Ports[0].NodePort).To(BeNumerically(">", 0))
+		Expect(podUIDs(Default, ctx, name)).To(Equal(members))
 	})
 
 	sampleSpec("zk_service_loadbalancer.yaml", "publishes and clears external addresses without exposing AdminServer", func(ctx SpecContext, cr *unstructured.Unstructured) {

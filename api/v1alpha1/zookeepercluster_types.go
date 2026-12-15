@@ -355,13 +355,31 @@ func (s DiscoverySpec) IsEnabled() bool {
 	return s.Enabled == nil || *s.Enabled
 }
 
-// ServiceConfig customizes a generated Service.
-type ServiceConfig struct {
+// ClientServiceConfig customizes the ZooKeeper client Service.
+// +kubebuilder:validation:XValidation:rule="!has(self.nodePort) || (has(self.type) && self.type == 'NodePort')",message="nodePort requires type NodePort"
+type ClientServiceConfig struct {
 	// Annotations are added to the Service.
 	Annotations map[string]string `json:"annotations,omitempty"`
 
-	// Type is the Service type. The AdminServer Service always uses ClusterIP.
+	// Type controls how clients reach ZooKeeper.
 	// +kubebuilder:validation:Enum=ClusterIP;NodePort;LoadBalancer
+	// +kubebuilder:default=ClusterIP
+	Type corev1.ServiceType `json:"type,omitempty"`
+
+	// NodePort requests a fixed TCP port for type NodePort. Omit for automatic
+	// allocation. The cluster enforces its configured range and availability.
+	// +kubebuilder:validation:Minimum=1
+	// +kubebuilder:validation:Maximum=65535
+	NodePort *int32 `json:"nodePort,omitempty"`
+}
+
+// AdminServiceConfig keeps AdminServer internal to the cluster.
+type AdminServiceConfig struct {
+	// Annotations are added to the Service.
+	Annotations map[string]string `json:"annotations,omitempty"`
+
+	// Type must be ClusterIP.
+	// +kubebuilder:validation:Enum=ClusterIP
 	// +kubebuilder:default=ClusterIP
 	Type corev1.ServiceType `json:"type,omitempty"`
 }
@@ -370,11 +388,11 @@ type ServiceConfig struct {
 type ServiceSpec struct {
 	// Client customizes the client Service.
 	// +kubebuilder:default={}
-	Client ServiceConfig `json:"client,omitempty"`
+	Client ClientServiceConfig `json:"client,omitempty"`
 
 	// Admin customizes the AdminServer Service.
 	// +kubebuilder:default={}
-	Admin ServiceConfig `json:"admin,omitempty"`
+	Admin AdminServiceConfig `json:"admin,omitempty"`
 }
 
 // ClientTLSSpec enables server-authenticated TLS for network clients. It does

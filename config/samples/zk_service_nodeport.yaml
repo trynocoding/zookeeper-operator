@@ -1,6 +1,6 @@
 # 场景：通过可达的 Kubernetes 节点地址访问 ZooKeeper，无需 LoadBalancer。
 # 只在隔离测试网络使用：这个示例暴露明文客户端端口。
-# Kubernetes 自动分配 NodePort，Operator 不会将它发布到 discovery。
+# 按现场规划选择空闲端口。省略 nodePort 时由 Kubernetes 自动分配。
 apiVersion: zookeeper.operator.io/v1alpha1
 kind: ZookeeperCluster
 metadata:
@@ -10,6 +10,7 @@ spec:
   services:
     client:
       type: NodePort
+      nodePort: 30281
   storage:
     data:
       # 使用集群默认 StorageClass。

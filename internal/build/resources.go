@@ -141,6 +141,10 @@ func clientService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 	if serviceType == "" {
 		serviceType = corev1.ServiceTypeClusterIP
 	}
+	port := corev1.ServicePort{Name: "client", Port: c.Spec.ClientPort(), TargetPort: intstr.FromString("client")}
+	if serviceType == corev1.ServiceTypeNodePort && c.Spec.Services.Client.NodePort != nil {
+		port.NodePort = *c.Spec.Services.Client.NodePort
+	}
 	return &corev1.Service{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        ClientServiceName(c),
@@ -151,9 +155,7 @@ func clientService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 		Spec: corev1.ServiceSpec{
 			Type:     serviceType,
 			Selector: SelectorLabels(c),
-			Ports: []corev1.ServicePort{
-				{Name: "client", Port: c.Spec.ClientPort(), TargetPort: intstr.FromString("client")},
-			},
+			Ports:    []corev1.ServicePort{port},
 		},
 	}
 }

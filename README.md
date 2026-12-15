@@ -118,6 +118,22 @@ Pod 默认非 root（uid/gid 1000）、只读根文件系统、丢弃全部 capa
 - `admin`：AdminServer 入口，固定 ClusterIP，支持注解。
 - `metrics`：Prometheus 抓取入口，固定 ClusterIP。
 
+客户已规划节点端口时，可在 [NodePort 示例](config/samples/zk_service_nodeport.yaml) 中指定端口，例如：
+
+```yaml
+spec:
+  services:
+    client:
+      type: NodePort
+      nodePort: 30281
+```
+
+客户端通过可达的节点地址和端口（如 `<NodeIP>:30281`）连接。集群内 Service 端口仍为明文 `2181` 或 TLS `2282`。请限制允许访问的来源，使用 TLS 时确保连接地址在证书 SAN 中。
+
+- 仅 `type: NodePort` 可填写 `nodePort`。新建时省略该字段由 Kubernetes 分配。移除该字段不保证换号。如需改号，直接指定新值，并同步更新外部客户端和防火墙规则。切回 `ClusterIP` 时同时删除该字段。
+- 端口必须在目标集群的 NodePort 范围内且未被占用。CR 通过校验后，API Server 在写入 Service 时才分配端口。失败时 Operator 会重试指定值，错误见 `status.operation.message`。新建失败不会自动换号，更新失败时原 Service 保留旧端口。
+- 用 `kubectl get svc <集群名>-client` 核对实际映射。NodePort 不会自动发布外部地址，需自行选择客户端可达的节点地址。
+
 discovery ConfigMap 的内容：
 
 ```yaml
@@ -131,7 +147,7 @@ ZOOKEEPER_DISCOVERY_HASH: "..."
 
 `status.endpoints` 和 `status.discovery.hash` 也会写一份，消费者不一定要读 ConfigMap。
 
-当 client Service 是 `LoadBalancer` 且已分配地址时，`status.endpoints.external` 和 discovery 的 `ZOOKEEPER_EXTERNAL` 才会发布外部连接串，例如 `192.0.2.10:2181,zk.example.com:2181`。地址读取自 Service 的 `status.loadBalancer.ingress`（IP 或 hostname），不会替换内部的 `ZOOKEEPER`。地址撤销后，外部连接串也会移除。NodePort 不自动发布外部地址。
+当 client Service 是 `LoadBalancer` 且已分配地址时，`status.endpoints.external` 和 discovery 的 `ZOOKEEPER_EXTERNAL` 才会发布外部连接串，例如 `192.0.2.10:2181,zk.example.com:2181`。地址读取自 Service 的 `status.loadBalancer.ingress`（IP 或 hostname），不会替换内部的 `ZOOKEEPER`。地址撤销后，外部连接串也会移除。
 
 ### 状态和事件
 
@@ -442,7 +458,7 @@ Operator 只对选定的 Pod 用带 UID 的 Delete，不修改 PDB。升级完�
 | `zk_observability.yaml` | 自定义端口、JSON 日志、抓取注解 |
 | `zk_discovery_metrics_disabled.yaml` | 关闭 discovery 和内置 metrics |
 | `zk_service_loadbalancer.yaml` | 客户端 LoadBalancer 和外部发现 |
-| `zk_service_nodeport.yaml` | 客户端 NodePort |
+| `zk_service_nodeport.yaml` | 客户端固定 NodePort |
 | `zk_client_tls.yaml` | 客户端 TLS 和证书续期 |
 | `zk_client_auth.yaml` | 客户端 JAAS 用户名、密码认证 |
 | `zk_private_registry.yaml` | 私有仓库拉取镜像 |

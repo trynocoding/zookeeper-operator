@@ -104,3 +104,27 @@ func TestLoadBalancerDiscoveryIsStable(t *testing.T) {
 		t.Fatalf("published NodePort as a LoadBalancer: %s", got)
 	}
 }
+
+func TestClientNodePort(t *testing.T) {
+	zk := testCluster()
+	client := &zk.Spec.Services.Client
+	client.Type = corev1.ServiceTypeNodePort
+	if got := clientService(zk).Spec.Ports[0].NodePort; got != 0 {
+		t.Fatalf("automatic allocation requested port %d", got)
+	}
+	planned := int32(30281)
+	client.NodePort = &planned
+	for _, tls := range []*v1alpha1.ClientTLSSpec{nil, {SecretName: "tls-secret"}} {
+		zk.Spec.ClientTLS = tls
+		port := clientService(zk).Spec.Ports[0]
+		if port.NodePort != planned || port.Port != zk.Spec.ClientPort() || port.TargetPort.StrVal != "client" {
+			t.Fatalf("unexpected client mapping: %+v", port)
+		}
+	}
+	for _, typ := range []corev1.ServiceType{"", corev1.ServiceTypeClusterIP, corev1.ServiceTypeLoadBalancer} {
+		client.Type = typ
+		if got := clientService(zk).Spec.Ports[0].NodePort; got != 0 {
+			t.Errorf("type %q unexpectedly requested port %d", typ, got)
+		}
+	}
+}

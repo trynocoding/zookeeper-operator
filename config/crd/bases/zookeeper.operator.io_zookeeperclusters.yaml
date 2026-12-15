@@ -1622,12 +1622,9 @@ spec:
                         type: object
                       type:
                         default: ClusterIP
-                        description: Type is the Service type. The AdminServer Service
-                          always uses ClusterIP.
+                        description: Type must be ClusterIP.
                         enum:
                         - ClusterIP
-                        - NodePort
-                        - LoadBalancer
                         type: string
                     type: object
                   client:
@@ -1639,16 +1636,27 @@ spec:
                           type: string
                         description: Annotations are added to the Service.
                         type: object
+                      nodePort:
+                        description: |-
+                          NodePort requests a fixed TCP port for type NodePort. Omit for automatic
+                          allocation. The cluster enforces its configured range and availability.
+                        format: int32
+                        maximum: 65535
+                        minimum: 1
+                        type: integer
                       type:
                         default: ClusterIP
-                        description: Type is the Service type. The AdminServer Service
-                          always uses ClusterIP.
+                        description: Type controls how clients reach ZooKeeper.
                         enum:
                         - ClusterIP
                         - NodePort
                         - LoadBalancer
                         type: string
                     type: object
+                    x-kubernetes-validations:
+                    - message: nodePort requires type NodePort
+                      rule: '!has(self.nodePort) || (has(self.type) && self.type ==
+                        ''NodePort'')'
                 type: object
               storage:
                 default: {}
