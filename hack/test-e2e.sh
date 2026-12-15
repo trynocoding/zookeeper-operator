@@ -117,9 +117,10 @@ if [[ -n ${ZK_E2E_CERTTOOL:-} ]]; then
 fi
 make deploy
 export ZK_E2E_KUBECONFIG="$KUBECONFIG" ZK_E2E_PROBE="$work/client" ZK_E2E_REGISTRY="$registry_repo" ZK_TAG="$zk_tag"
-# Let Ginkgo time out first so it can report and run diagnostic/cleanup nodes.
+# The serial suite can exceed 30m with full Pod termination and rollout waits.
+# Keep per-spec deadlines and allow 6m for Ginkgo diagnostics and cleanup.
 # The CI job also needs time to build, provision, and tear down the cluster.
 seed=()
 if [[ -n ${ZK_E2E_SEED:-} ]]; then seed=(-ginkgo.seed="$ZK_E2E_SEED"); fi
-go test ./test/e2e -count=1 -v -timeout=36m -ginkgo.timeout=30m -ginkgo.v \
+go test ./test/e2e -count=1 -v -timeout=51m -ginkgo.timeout=45m -ginkgo.v \
     -ginkgo.fail-on-empty -ginkgo.label-filter="${E2E_LABEL_FILTER:-}" "${seed[@]}"
