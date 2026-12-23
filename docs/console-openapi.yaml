@@ -1,0 +1,101 @@
+openapi: 3.1.0
+info:
+  title: ZooKeeper Operator Console API
+  version: 1.0.0
+  description: Use the HTTPS Service DNS on port 8443 and trust its serving CA.
+security:
+  - basicAuth: []
+paths:
+  /api/v1/namespaces/{namespace}/zookeeperclusters/{name}/configs:
+    get:
+      operationId: getInstanceConfigs
+      summary: List static configurations referenced by existing cluster Pods
+      parameters:
+        - name: namespace
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 63}
+        - name: name
+          in: path
+          required: true
+          schema: {type: string, minLength: 1, maxLength: 54}
+      responses:
+        '200':
+          description: Cached Pod snapshot with files grouped by configHash
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Snapshot'}
+        '400': {$ref: '#/components/responses/Problem'}
+        '401':
+          description: Basic authentication required
+          headers:
+            WWW-Authenticate:
+              required: true
+              schema: {type: string}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '403': {$ref: '#/components/responses/Problem'}
+        '404': {$ref: '#/components/responses/Problem'}
+        '429':
+          description: Per-replica request limit reached
+          headers:
+            Retry-After:
+              required: true
+              schema: {type: integer, minimum: 1}
+          content:
+            application/problem+json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '500': {$ref: '#/components/responses/Problem'}
+        '503': {$ref: '#/components/responses/Problem'}
+components:
+  securitySchemes:
+    basicAuth:
+      type: http
+      scheme: basic
+  responses:
+    Problem:
+      description: HTTP error with RFC 9457 problem details
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+  schemas:
+    Problem:
+      type: object
+      required: [status, title, detail]
+      properties:
+        status: {type: integer, minimum: 400, maximum: 599}
+        title: {type: string}
+        detail: {type: string}
+    Snapshot:
+      type: object
+      required: [namespace, name, instances, configs]
+      properties:
+        namespace: {type: string}
+        name: {type: string}
+        instances:
+          type: array
+          items: {$ref: '#/components/schemas/Instance'}
+        configs:
+          type: object
+          description: Static ConfigMap contents indexed by configHash
+          additionalProperties:
+            type: object
+            required: [zoo.cfg, logback.xml]
+            properties:
+              zoo.cfg: {type: string}
+              logback.xml: {type: string}
+    Instance:
+      type: object
+      required: [podName, myid]
+      properties:
+        podName: {type: string}
+        myid:
+          type: integer
+          minimum: 1
+          description: Pod ordinal plus one
+        configHash: {type: string, pattern: '^[0-9a-f]{16}$'}
+        error: {type: string, enum: [ConfigUnavailable]}
+      oneOf:
+        - required: [configHash]
+        - required: [error]

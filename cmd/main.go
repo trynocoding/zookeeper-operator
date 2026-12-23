@@ -15,6 +15,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
+	"github.com/zookeeper-operator/zookeeper-operator/internal/api"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/controller"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/version"
 	webhookv1alpha1 "github.com/zookeeper-operator/zookeeper-operator/internal/webhook/v1alpha1"
@@ -29,6 +30,7 @@ func init() {
 
 func main() {
 	var (
+		apiAddr, apiAuthDir  string
 		metricsAddr          string
 		probeAddr            string
 		enableLeaderElection bool
@@ -37,6 +39,8 @@ func main() {
 		webhookCertDir       string
 		webhookPort          int
 	)
+	flag.StringVar(&apiAddr, "api-bind-address", "", "Console HTTPS address. Empty disables the API.")
+	flag.StringVar(&apiAuthDir, "api-auth-dir", "", "Directory containing the Basic auth Secret username and password files.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metrics endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the health probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", true, "Enable leader election for controller manager.")
@@ -91,6 +95,13 @@ func main() {
 		Complete(); err != nil {
 		logger.Error(err, "unable to create validating webhook")
 		os.Exit(1)
+	}
+
+	if apiAddr != "" {
+		if err := api.Setup(mgr, apiAddr, webhookCertDir, apiAuthDir, watchNamespace); err != nil {
+			logger.Error(err, "unable to configure Console API")
+			os.Exit(1)
+		}
 	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {

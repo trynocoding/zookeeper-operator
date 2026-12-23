@@ -16,7 +16,7 @@
 
 `jvm.extraOptions` 一个元素一个参数。元素里不能有空白，不能覆盖 `skipACL` 或 `superDigest`。
 
-调度字段：`nodeSelector`、`tolerations`、`affinity`、`topologySpreadConstraints`、`priorityClassName`、`preStopDelaySeconds`、`terminationGracePeriodSeconds`。未设置 `scheduling.affinity` 时，默认优先把同一集群的成员分到不同 hostname；节点不足时仍允许同节点调度。显式配置 `affinity` 会替换默认规则。`podMetadata` 可以加标签和注解，Operator 自己的标签优先。
+调度字段：`nodeSelector`、`tolerations`、`affinity`、`topologySpreadConstraints`、`priorityClassName`、`preStopDelaySeconds`、`terminationGracePeriodSeconds`。未设置 `scheduling.affinity` 时，默认优先把同一集群的成员分到不同 hostname；节点不足时仍允许同节点调度。显式配置 `affinity` 会替换默认规则。
 
 可通过 `spec.availability` 选择高可用策略。
 
@@ -41,6 +41,30 @@ spec:
 从私有仓库拉取 ZooKeeper 镜像时，在同一命名空间创建 `kubernetes.io/dockerconfigjson` Secret，再设置 `spec.imagePullSecrets: [{name: regcred}]`。凭据用于主容器和 init 容器，不会修改 ServiceAccount。
 
 Pod 默认非 root（uid/gid 1000）、只读根文件系统、丢弃全部 capability、RuntimeDefault seccomp、不挂 ServiceAccount token。
+
+## 给 ZooKeeper Pod 添加平台标签和注解
+
+平台需要按租户筛选 Pod、按工单号追踪变更时，可在 CR 中显式配置以下字段。所有成员共用这组值。CR 自身的 `metadata.labels` 和 `metadata.annotations` 不会自动复制到 Pod。
+
+```yaml
+spec:
+  podMetadata:
+    labels:
+      platform.example.com/tenant: "team-a"
+    annotations:
+      platform.example.com/ticket: "CHG-1024"
+```
+
+自定义标签不会加入 StatefulSet 或 Service 的选择器。请使用平台自己的域名前缀，Operator 写入的同名标签和注解优先。
+
+**修改或删除生效的键会改变 Pod 模板版本。** 已有 Pod 需要按[升级策略](operations.md#扩缩容与升级)逐个重建，滚动期间可能同时存在新旧值。避免把频繁变化的状态写入这些字段。
+
+以 `default` 命名空间的 `zk` 为例，按集群标签列出所有成员，检查是否有 Pod 缺少平台字段。
+
+```bash
+kubectl -n default get pods -l app.kubernetes.io/instance=zk -o json |
+  jq -r '.items[] | [.metadata.name, .metadata.labels["platform.example.com/tenant"], .metadata.annotations["platform.example.com/ticket"]] | @tsv'
+```
 
 ## 服务端配置
 

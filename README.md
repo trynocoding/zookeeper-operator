@@ -4,7 +4,7 @@
 
 项目处于开发阶段，API 为 `zookeeper.operator.io/v1alpha1`，短名 `zk`。请在干净环境中安装当前版本。支持 ZooKeeper 工作负载的滚动更新，尚未提供旧开发版 Operator 或 CRD 的迁移流程。
 
-[部署与验证](#快速开始) · [场景示例](config/samples/README.md) · [配置与接入](docs/configuration.md) · [运维与排障](docs/operations.md) · [数据恢复](docs/recovery.md) · [控制器设计](docs/design/0001-redesign.md) · [开发测试](docs/development.md)
+[部署与验证](#快速开始) · [场景示例](config/samples/README.md) · [配置与接入](docs/configuration.md) · [Console REST API](docs/console-api.md) · [运维与排障](docs/operations.md) · [数据恢复](docs/recovery.md) · [控制器设计](docs/design/0001-redesign.md) · [开发测试](docs/development.md)
 
 ## 快速开始
 

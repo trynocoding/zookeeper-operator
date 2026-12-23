@@ -288,3 +288,32 @@ func TestKustomizeWatchNamespace(t *testing.T) {
 	}
 	t.Fatal("manager does not watch tenant-a")
 }
+
+func TestConsoleAPIUsesExistingSecretOnlyWhenEnabled(t *testing.T) {
+	for _, tc := range []struct {
+		flag, value, secret string
+	}{
+		{"--set", "api=null", ""},
+		{"--set-string", "api.basicAuthSecret=", ""},
+		{"--set-string", "api.basicAuthSecret=console", "console"},
+	} {
+		output := render(t, tc.flag, tc.value)
+		secret := tc.secret
+		deployment := renderedObject[appsv1.Deployment](t, output, "Deployment")
+		spec := deployment.Spec.Template.Spec
+		container := spec.Containers[0]
+		enabled := secret != ""
+		if slices.Contains(container.Args, "--api-bind-address=:8443") != enabled || slices.Contains(container.Args, "--api-auth-dir=/var/run/console-auth") != enabled {
+			t.Fatal("unexpected API arguments")
+		}
+		mounted := slices.ContainsFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool {
+			return m.Name == "console-auth" && m.ReadOnly && m.MountPath == "/var/run/console-auth" && m.SubPath == ""
+		})
+		volume := slices.ContainsFunc(spec.Volumes, func(v corev1.Volume) bool {
+			return v.Name == "console-auth" && v.Secret != nil && v.Secret.SecretName == secret
+		})
+		if mounted != enabled || volume != enabled || bytes.Contains(output, []byte("port: 8443")) != enabled {
+			t.Fatal("unexpected credential mount or Service port")
+		}
+	}
+}

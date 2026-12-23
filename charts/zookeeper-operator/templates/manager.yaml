@@ -1,3 +1,4 @@
+{{- $api := .Values.api | default dict -}}
 {{- $watch := required "watchNamespace must name an existing workload namespace" .Values.watchNamespace -}}
 {{- if eq .Release.Namespace $watch -}}
 {{- fail "watchNamespace must differ from the release namespace to isolate the webhook signing key" -}}
@@ -109,11 +110,21 @@ spec:
             - --cluster-domain={{ .Values.clusterDomain }}
             - --health-probe-bind-address=:8081
             - --metrics-bind-address=:8080
+            {{- if $api.basicAuthSecret }}
+            - --api-bind-address=:8443
+            - --api-auth-dir=/var/run/console-auth
+            {{- end }}
           ports:
             - {name: metrics, containerPort: 8080}
             - {name: health, containerPort: 8081}
             - {name: webhook, containerPort: 9443}
+            {{- if $api.basicAuthSecret }}
+            - {name: console, containerPort: 8443}
+            {{- end }}
           volumeMounts:
+            {{- if $api.basicAuthSecret }}
+            - {name: console-auth, mountPath: /var/run/console-auth, readOnly: true}
+            {{- end }}
             - name: tls
               mountPath: /tmp/k8s-webhook-server/serving-certs
               readOnly: true
@@ -128,6 +139,15 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       volumes:
+        {{- with $api.basicAuthSecret }}
+        - name: console-auth
+          secret:
+            secretName: {{ . | quote }}
+            optional: true
+            items:
+              - {key: username, path: username}
+              - {key: password, path: password}
+        {{- end }}
         - name: tls
           secret:
             secretName: {{ include "zk.serving" . }}
@@ -149,6 +169,9 @@ spec:
     - name: {{ $suffix }}
       port: {{ $port }}
       targetPort: {{ $suffix }}
+    {{- if and (eq $suffix "webhook") $api.basicAuthSecret }}
+    - {name: console, port: 8443, targetPort: console}
+    {{- end }}
 ---
 {{- end }}
 

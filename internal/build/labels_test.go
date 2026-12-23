@@ -1,6 +1,7 @@
 package build
 
 import (
+	"maps"
 	"strings"
 	"testing"
 
@@ -46,5 +47,45 @@ func TestValidateGeneratedNames(t *testing.T) {
 	zc.Name = "zk.example"
 	if err := ValidateGeneratedNames(zc); err == nil {
 		t.Fatal("a dotted name cannot produce a valid Service name and must be rejected")
+	}
+}
+
+func TestPodMetadata(t *testing.T) {
+	zk := testCluster()
+	zk.Labels = map[string]string{"cr-only": "true"}
+	zk.Annotations = map[string]string{"cr-only": "true"}
+	in := BuildInput{Cluster: zk, Replicas: 3}
+	base := BuildStatefulSet(in, "hash")
+	const instance = "app.kubernetes.io/instance"
+	zk.Spec.PodMetadata.Labels = map[string]string{"team": "data", instance: "other"}
+	zk.Spec.PodMetadata.Annotations = map[string]string{
+		"example.com/owner": "data", ConfigHashAnnotation: "other", RevisionAnnotation: "other",
+	}
+	sts := BuildStatefulSet(in, "hash")
+	pod := sts.Spec.Template
+	if pod.Labels["team"] != "data" || pod.Annotations["example.com/owner"] != "data" ||
+		pod.Labels["cr-only"] != "" || pod.Annotations["cr-only"] != "" {
+		t.Fatalf("unexpected pod metadata: %v", pod.ObjectMeta)
+	}
+	if !maps.Equal(sts.Spec.Selector.MatchLabels, SelectorLabels(zk)) || !maps.Equal(sts.Labels, CommonLabels(zk)) {
+		t.Fatal("pod labels changed the StatefulSet labels or selector")
+	}
+	revision := pod.Annotations[RevisionAnnotation]
+	if pod.Labels[instance] != zk.Name || pod.Annotations[ConfigHashAnnotation] != "hash" || revision != revisionHash(pod) {
+		t.Fatal("custom metadata overrode operator-owned keys")
+	}
+	zk.Spec.PodMetadata.Labels["team"] = "ops"
+	next := BuildStatefulSet(in, "hash").Spec.Template
+	if next.Annotations[RevisionAnnotation] == revision {
+		t.Fatal("label change did not change revision")
+	}
+	delete(zk.Spec.PodMetadata.Annotations, "example.com/owner")
+	last := BuildStatefulSet(in, "hash").Spec.Template
+	if last.Annotations[RevisionAnnotation] == next.Annotations[RevisionAnnotation] {
+		t.Fatal("annotation removal did not change revision")
+	}
+	delete(zk.Spec.PodMetadata.Labels, "team")
+	if BuildStatefulSet(in, "hash").Spec.Template.Annotations[RevisionAnnotation] != base.Spec.Template.Annotations[RevisionAnnotation] {
+		t.Fatal("ignored keys changed revision")
 	}
 }

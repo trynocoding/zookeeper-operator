@@ -26,3 +26,7 @@ webhook:
 
 # Require manager replicas on separate hosts and protect one during drains.
 highAvailability: false
+
+# Set to an existing Secret with username and password to enable the HTTPS Console API.
+api:
+  basicAuthSecret: ""

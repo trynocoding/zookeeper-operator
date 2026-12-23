@@ -1,0 +1,38 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../default
+patches:
+  - target:
+      kind: Deployment
+      name: zookeeper-operator
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --api-bind-address=:8443
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: --api-auth-dir=/var/run/console-auth
+      - op: add
+        path: /spec/template/spec/containers/0/ports/-
+        value: {name: console, containerPort: 8443}
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value: {name: console-auth, mountPath: /var/run/console-auth, readOnly: true}
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: console-auth
+          secret:
+            secretName: zk-console
+            optional: true
+            items:
+              - {key: username, path: username}
+              - {key: password, path: password}
+  - target:
+      kind: Service
+      name: zookeeper-operator-webhook-service
+    patch: |-
+      - op: add
+        path: /spec/ports/-
+        value: {name: console, port: 8443, targetPort: console}
