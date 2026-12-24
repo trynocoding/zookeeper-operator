@@ -52,11 +52,10 @@ func TestFinalizerPreservesForeignObjects(t *testing.T) {
 	sts := testSts(3)
 	sts.UID = "not-our-sts"
 	sts.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(&metav1.PartialObjectMetadata{
-		ObjectMeta: metav1.ObjectMeta{Name: "foreign", UID: "foreign"},
+		Name: "foreign", UID: "foreign",
 	}, schema.GroupVersionKind{Version: "v1", Kind: "ConfigMap"})}
-	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
-		Name: "data-zk-0", Namespace: zk.Namespace, UID: "not-our-pvc", Labels: build.VolumeClaimLabels(zk),
-	}}
+	pvc := &corev1.PersistentVolumeClaim{
+		Name: "data-zk-0", Namespace: zk.Namespace, UID: "not-our-pvc", Labels: build.VolumeClaimLabels(zk)}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(zk, sts, pvc).Build()
 	r := &ClusterReconciler{Client: kube, Recorder: record.NewFakeRecorder(10)}
 	if _, err := r.finalize(ctx, zk); err != nil {
@@ -78,7 +77,7 @@ func TestCheckOwnershipRejectsUnownedConfigMap(t *testing.T) {
 	}
 	zk := testZk(3)
 	zk.UID = "test-cluster"
-	config := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: build.ConfigMapName(zk), Namespace: zk.Namespace}}
+	config := &corev1.ConfigMap{Name: build.ConfigMapName(zk), Namespace: zk.Namespace}
 	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(config).Build()
 	r := &ClusterReconciler{Client: kube}
 	if _, err := r.checkOwnership(ctx, zk, config); err == nil {

@@ -12,7 +12,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	zkapi "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
@@ -103,7 +102,7 @@ var _ = Describe("Sample lifecycle operations", Serial, func() {
 		current := get(Default, ctx, name, &zkapi.ZookeeperCluster{})
 		Expect(current.Status.RecoveryReplicas).To(Equal(int32(3)))
 		Expect(current.Status.RecoveryVersion).NotTo(BeEmpty())
-		Expect(get(Default, ctx, name, &appsv1.StatefulSet{}).Spec.Replicas).To(Equal(ptr.To(int32(0))))
+		Expect(get(Default, ctx, name, &appsv1.StatefulSet{}).Spec.Replicas).To(Equal(new(int32(0))))
 		Expect(claimUIDs(ctx, name, 3)).To(Equal(before))
 		Expect(get(Default, ctx, name+"-discovery", &corev1.ConfigMap{}).UID).To(Equal(discoveryUID))
 		Expect(get(Default, ctx, name+"-superuser", &corev1.Secret{}).UID).To(Equal(secretUID))

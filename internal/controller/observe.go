@@ -447,7 +447,7 @@ func planHash(zk *v1alpha1.ZookeeperCluster, res *build.Resources) string {
 	}
 	revision := res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation]
 	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d:%s:%s", zk.UID, zk.Generation, revision, res.ConfigHash)))
-	return hex.EncodeToString(sum[:])[:16]
+	return hex.EncodeToString(sum[:8])
 }
 
 func tagOfImage(image string) string {

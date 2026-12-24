@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -82,15 +82,14 @@ func Build(in BuildInput) (*Resources, error) {
 	}
 	logback := RenderLogback(c.Spec.Observability.Logging.Level, c.Spec.Observability.Logging.Format)
 	configHash := ConfigHash(zooCfg, logback)
-	seed := RenderDynamicSeed(in.Seed)
+	in.Seed = sortedMembers(in.Seed)
+	seed := renderSortedSeed(in.Seed)
 
 	cm := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      ConfigMapName(c),
-			Namespace: c.Namespace,
-			Labels:    CommonLabels(c),
-		},
-		Data: map[string]string{DynamicConfigSeedKey: seed},
+		Name:      ConfigMapName(c),
+		Namespace: c.Namespace,
+		Labels:    CommonLabels(c),
+		Data:      map[string]string{DynamicConfigSeedKey: seed},
 	}
 	if c.Status.RecoveryReplicas != 0 {
 		cm.Data[RecoveryRequiredKey] = "true"
@@ -117,9 +116,9 @@ func Build(in BuildInput) (*Resources, error) {
 // StaticConfigMap renders only the fields the Operator manages for a pinned config.
 func StaticConfigMap(c *v1alpha1.ZookeeperCluster, hash, zooCfg, logback string) *corev1.ConfigMap {
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{Name: StaticConfigMapName(c, hash), Namespace: c.Namespace, Labels: CommonLabels(c)},
-		Immutable:  ptr(true),
-		Data:       map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback},
+		Name: StaticConfigMapName(c, hash), Namespace: c.Namespace, Labels: CommonLabels(c),
+		Immutable: new(true),
+		Data:      map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback},
 	}
 }
 
@@ -136,11 +135,9 @@ func headlessService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 		ports = append(ports, corev1.ServicePort{Name: "metrics", Port: c.Spec.Config.Metrics.Port, TargetPort: intstr.FromString("metrics")})
 	}
 	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      HeadlessServiceName(c),
-			Namespace: c.Namespace,
-			Labels:    CommonLabels(c),
-		},
+		Name:      HeadlessServiceName(c),
+		Namespace: c.Namespace,
+		Labels:    CommonLabels(c),
 		Spec: corev1.ServiceSpec{
 			ClusterIP:                corev1.ClusterIPNone,
 			PublishNotReadyAddresses: true,
@@ -160,12 +157,10 @@ func clientService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 		port.NodePort = *c.Spec.Services.Client.NodePort
 	}
 	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        ClientServiceName(c),
-			Namespace:   c.Namespace,
-			Labels:      CommonLabels(c),
-			Annotations: c.Spec.Services.Client.Annotations,
-		},
+		Name:        ClientServiceName(c),
+		Namespace:   c.Namespace,
+		Labels:      CommonLabels(c),
+		Annotations: c.Spec.Services.Client.Annotations,
 		Spec: corev1.ServiceSpec{
 			Type:     serviceType,
 			Selector: SelectorLabels(c),
@@ -178,12 +173,10 @@ func adminService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 	// The AdminServer stays cluster-internal regardless of stored specs created
 	// before the CRD started enforcing ClusterIP.
 	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        AdminServiceName(c),
-			Namespace:   c.Namespace,
-			Labels:      CommonLabels(c),
-			Annotations: c.Spec.Services.Admin.Annotations,
-		},
+		Name:        AdminServiceName(c),
+		Namespace:   c.Namespace,
+		Labels:      CommonLabels(c),
+		Annotations: c.Spec.Services.Admin.Annotations,
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: SelectorLabels(c),
@@ -196,11 +189,9 @@ func adminService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 
 func metricsService(c *v1alpha1.ZookeeperCluster) *corev1.Service {
 	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      MetricsServiceName(c),
-			Namespace: c.Namespace,
-			Labels:    CommonLabels(c),
-		},
+		Name:      MetricsServiceName(c),
+		Namespace: c.Namespace,
+		Labels:    CommonLabels(c),
 		Spec: corev1.ServiceSpec{
 			Type:     corev1.ServiceTypeClusterIP,
 			Selector: SelectorLabels(c),
@@ -223,15 +214,13 @@ func PodDisruptionBudget(c *v1alpha1.ZookeeperCluster, floor int32) *policyv1.Po
 	}
 	value := intstr.FromInt32(minAvailable)
 	return &policyv1.PodDisruptionBudget{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      c.Name,
-			Namespace: c.Namespace,
-			Labels:    CommonLabels(c),
-		},
+		Name:      c.Name,
+		Namespace: c.Namespace,
+		Labels:    CommonLabels(c),
 		Spec: policyv1.PodDisruptionBudgetSpec{
 			MinAvailable:               &value,
 			Selector:                   &metav1.LabelSelector{MatchLabels: SelectorLabels(c)},
-			UnhealthyPodEvictionPolicy: ptr(policyv1.IfHealthyBudget),
+			UnhealthyPodEvictionPolicy: new(policyv1.IfHealthyBudget),
 		},
 	}
 }
@@ -240,9 +229,7 @@ func discoveryConfigMap(in BuildInput) *corev1.ConfigMap {
 	c := in.Cluster
 	port := strconv.Itoa(int(c.Spec.ClientPort()))
 	hosts := make([]string, 0, len(in.Seed))
-	sorted := append([]ensemble.Member(nil), in.Seed...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
-	for _, member := range sorted {
+	for _, member := range in.Seed {
 		hosts = append(hosts, net.JoinHostPort(member.Host, port))
 	}
 
@@ -259,12 +246,10 @@ func discoveryConfigMap(in BuildInput) *corev1.ConfigMap {
 	data["ZOOKEEPER_DISCOVERY_HASH"] = discoveryHash(data)
 
 	return &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      DiscoveryConfigMapName(c),
-			Namespace: c.Namespace,
-			Labels:    CommonLabels(c),
-		},
-		Data: data,
+		Name:      DiscoveryConfigMapName(c),
+		Namespace: c.Namespace,
+		Labels:    CommonLabels(c),
+		Data:      data,
 	}
 }
 
@@ -273,7 +258,7 @@ func discoveryHash(data map[string]string) string {
 	for key := range data {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	h := sha256.New()
 	for _, key := range keys {
 		h.Write([]byte(key))
@@ -281,7 +266,7 @@ func discoveryHash(data map[string]string) string {
 		h.Write([]byte(data[key]))
 		h.Write([]byte{0})
 	}
-	return hex.EncodeToString(h.Sum(nil))[:16]
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // LoadBalancerClientEndpoints formats published addresses only after the
@@ -309,7 +294,7 @@ func LoadBalancerClientEndpoints(service *corev1.Service, clientPort int32) stri
 		for endpoint := range endpoints {
 			out = append(out, endpoint)
 		}
-		sort.Strings(out)
+		slices.Sort(out)
 		return strings.Join(out, ",")
 	}
 	return ""

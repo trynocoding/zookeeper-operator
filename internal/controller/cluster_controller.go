@@ -440,7 +440,7 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		} else {
 			uid := victim.UID
 			eviction := &policyv1.Eviction{
-				ObjectMeta:    metav1.ObjectMeta{Name: victim.Name, Namespace: victim.Namespace},
+				Name: victim.Name, Namespace: victim.Namespace,
 				DeleteOptions: &metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}},
 			}
 			if err := r.SubResource("eviction").Create(ctx, victim, eviction); apierrors.IsTooManyRequests(err) {
@@ -731,19 +731,17 @@ func (r *ClusterReconciler) ensureSuperUser(ctx context.Context, zk *v1alpha1.Zo
 	}
 	pass := base64.RawURLEncoding.EncodeToString(raw)
 	secret = corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      key.Name,
-			Namespace: key.Namespace,
-			Labels:    build.CommonLabels(zk),
-		},
-		Type: corev1.SecretTypeOpaque,
+		Name:      key.Name,
+		Namespace: key.Namespace,
+		Labels:    build.CommonLabels(zk),
+		Type:      corev1.SecretTypeOpaque,
 		Data: map[string][]byte{
 			superUserNameKey: []byte(defaultUserName),
 			superUserPassKey: []byte(pass),
 		},
 	}
 	if zk.Spec.ClientAuth != nil {
-		secret.Immutable = ptr.To(true)
+		secret.Immutable = new(true)
 	}
 	if err := controllerutil.SetControllerReference(zk, &secret, r.Scheme); err != nil {
 		return operatorCredential{}, err
@@ -765,7 +763,7 @@ func templateUsesDigest(template *corev1.PodTemplateSpec, digest string) bool {
 			if env.Name != "SERVER_JVMFLAGS" {
 				continue
 			}
-			for _, flag := range strings.Fields(env.Value) {
+			for flag := range strings.FieldsSeq(env.Value) {
 				if !strings.HasPrefix(flag, prefix) {
 					continue
 				}
@@ -796,7 +794,7 @@ func (r *ClusterReconciler) seed(zk *v1alpha1.ZookeeperCluster, obs *observed) (
 		return build.SeedMembers(zk, r.ClusterDomain), nil
 	}
 	members := make([]ensemble.Member, 0, current)
-	for ordinal := int32(0); ordinal < current; ordinal++ {
+	for ordinal := range current {
 		members = append(members, member(ordinal+1, zk, r.ClusterDomain))
 	}
 	return members, nil
@@ -1054,7 +1052,7 @@ func (r *ClusterReconciler) mapPod(_ context.Context, obj client.Object) []ctrl.
 	if name == "" {
 		return nil
 	}
-	return []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: name}}}
+	return []ctrl.Request{{Namespace: obj.GetNamespace(), Name: name}}
 }
 
 func podPredicate() predicate.Predicate {

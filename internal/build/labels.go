@@ -1,6 +1,7 @@
 package build
 
 import (
+	"maps"
 	"strings"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
@@ -37,12 +38,10 @@ func VolumeClaimLabels(c *v1alpha1.ZookeeperCluster) map[string]string {
 }
 
 // MergeLabels merges maps left to right; later values win.
-func MergeLabels(maps ...map[string]string) map[string]string {
+func MergeLabels(groups ...map[string]string) map[string]string {
 	out := make(map[string]string)
-	for _, m := range maps {
-		for k, v := range m {
-			out[k] = v
-		}
+	for _, m := range groups {
+		maps.Copy(out, m)
 	}
 	return out
 }

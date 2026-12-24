@@ -82,11 +82,8 @@ func (r *ClusterReconciler) checkBootstrapPVCs(ctx context.Context, zk *v1alpha1
 		}
 		return fmt.Errorf("existing PVC %s requires explicit recovery before creating a StatefulSet", claim.Name)
 	}
-	limit := zk.Spec.Replicas
-	if recovery > limit {
-		limit = recovery
-	}
-	for ordinal := int32(0); ordinal < limit; ordinal++ {
+	limit := max(recovery, zk.Spec.Replicas)
+	for ordinal := range limit {
 		for _, name := range expectedVolumeNames(zk) {
 			key := client.ObjectKey{Namespace: zk.Namespace, Name: name + "-" + build.PodName(zk, ordinal)}
 			var claim corev1.PersistentVolumeClaim

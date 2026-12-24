@@ -16,7 +16,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -70,7 +69,7 @@ func handler(t *testing.T, objects ...client.Object) http.Handler {
 }
 
 func TestConfigsDuringRollout(t *testing.T) {
-	zk := &v1alpha1.ZookeeperCluster{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "zk", UID: "cluster"}}
+	zk := &v1alpha1.ZookeeperCluster{Namespace: "default", Name: "zk", UID: "cluster"}
 	if w := request(t, handler(t), path, "console", "pw"); w.Code != 404 {
 		t.Fatal(w)
 	}
@@ -78,9 +77,9 @@ func TestConfigsDuringRollout(t *testing.T) {
 		t.Fatal(w)
 	}
 	owner := func(uid types.UID) []metav1.OwnerReference {
-		return []metav1.OwnerReference{{UID: uid, Controller: ptr.To(true)}}
+		return []metav1.OwnerReference{{UID: uid, Controller: new(true)}}
 	}
-	sts := &appsv1.StatefulSet{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "zk", UID: "sts", OwnerReferences: owner(zk.UID)}}
+	sts := &appsv1.StatefulSet{Namespace: "default", Name: "zk", UID: "sts", OwnerReferences: owner(zk.UID)}
 	objects := []client.Object{zk, sts}
 	for _, ordinal := range []int32{10, 2, 1, 0, 3, 4, 5, 6} {
 		cfg := "old"
@@ -94,15 +93,14 @@ func TestConfigsDuringRollout(t *testing.T) {
 		cm := build.StaticConfigMap(zk, hash, cfg, "xml")
 		cm.OwnerReferences = owner(zk.UID)
 		cm.Data["other"] = "private"
-		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		pod := &corev1.Pod{
 			Namespace:       zk.Namespace,
 			Name:            build.PodName(zk, ordinal),
 			Labels:          build.SelectorLabels(zk),
 			OwnerReferences: owner(sts.UID),
-			Annotations:     map[string]string{build.ConfigHashAnnotation: hash},
-		}}
-		volume := corev1.Volume{Name: build.StaticConfigVolumeName}
-		volume.ConfigMap = &corev1.ConfigMapVolumeSource{LocalObjectReference: corev1.LocalObjectReference{Name: cm.Name}}
+			Annotations:     map[string]string{build.ConfigHashAnnotation: hash}}
+		volume := corev1.Volume{Name: build.StaticConfigVolumeName,
+			ConfigMap: &corev1.ConfigMapVolumeSource{Name: cm.Name}}
 		pod.Spec.Volumes = []corev1.Volume{volume}
 		switch ordinal {
 		case 2:

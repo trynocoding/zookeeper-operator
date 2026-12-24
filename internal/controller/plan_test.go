@@ -14,7 +14,7 @@ import (
 
 func testZk(replicas int32) *v1alpha1.ZookeeperCluster {
 	return &v1alpha1.ZookeeperCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "zk", Namespace: "default"},
+		Name: "zk", Namespace: "default",
 		Spec: v1alpha1.ZookeeperClusterSpec{
 			Replicas: replicas,
 			Image:    v1alpha1.ImageSpec{Repository: "zookeeper", Tag: "3.9.7"},
@@ -24,8 +24,8 @@ func testZk(replicas int32) *v1alpha1.ZookeeperCluster {
 
 func testSts(replicas int32) *appsv1.StatefulSet {
 	return &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Name: "zk", Namespace: "default"},
-		Spec:       appsv1.StatefulSetSpec{Replicas: &replicas},
+		Name: "zk", Namespace: "default",
+		Spec: appsv1.StatefulSetSpec{Replicas: &replicas},
 	}
 }
 
@@ -267,7 +267,7 @@ func TestPlanResumesInterruptedShrinkFromLiveState(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
 	// Removal committed, but the old Pod is gone and its successor isn't ready.
 	obs := planObserved(r, zk, 5, 4, 4)
-	obs.pods = append(obs.pods, corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "zk-4"}})
+	obs.pods = append(obs.pods, corev1.Pod{Name: "zk-4"})
 	check(obs, actionShrink, 4, 0)
 	// StatefulSet patch committed, but the old ordinal is still terminating.
 	obs.sts = testSts(4)

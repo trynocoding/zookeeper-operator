@@ -21,7 +21,6 @@ import (
 	. "github.com/onsi/gomega"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	zkapi "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
@@ -246,7 +245,7 @@ func tlsIssuer(ctx context.Context, server string) func(string, int64) string {
 		der, err := x509.CreateCertificate(rand.Reader, leaf, ca, &key.PublicKey, caKey)
 		Expect(err).NotTo(HaveOccurred())
 		secret := &corev1.Secret{
-			ObjectMeta: fixtureMetadata(name), Type: corev1.SecretTypeTLS, Immutable: ptr.To(true),
+			ObjectMeta: fixtureMetadata(name), Type: corev1.SecretTypeTLS, Immutable: new(true),
 			Data: map[string][]byte{
 				corev1.TLSCertKey:       pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
 				corev1.TLSPrivateKeyKey: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}),

@@ -26,9 +26,8 @@ func testScheme(t *testing.T) *runtime.Scheme {
 }
 
 func ownedClaim(zkName, namespace string, labels map[string]string) *corev1.PersistentVolumeClaim {
-	return &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{
-		Name: zkName, Namespace: namespace, Labels: labels,
-	}}
+	return &corev1.PersistentVolumeClaim{
+		Name: zkName, Namespace: namespace, Labels: labels}
 }
 
 func TestCheckBootstrapPVCsAllowsRecordedRecovery(t *testing.T) {
@@ -207,13 +206,11 @@ func TestKeepRunningRevisionUsesExistingPinnedStaticConfig(t *testing.T) {
 	staticName := build.StaticConfigMapName(zk, hash)
 	controller := true
 	static := &corev1.ConfigMap{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: staticName, Namespace: zk.Namespace,
-			Annotations:     map[string]string{"test/existing": "true"},
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "zookeeper.operator.io/v1alpha1", Kind: "ZookeeperCluster", Name: zk.Name, UID: zk.UID, Controller: &controller}},
-		},
-		Immutable: boolPtr(true),
-		Data:      map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback, "other-key": "not-managed"},
+		Name: staticName, Namespace: zk.Namespace,
+		Annotations:     map[string]string{"test/existing": "true"},
+		OwnerReferences: []metav1.OwnerReference{{APIVersion: "zookeeper.operator.io/v1alpha1", Kind: "ZookeeperCluster", Name: zk.Name, UID: zk.UID, Controller: &controller}},
+		Immutable:       new(true),
+		Data:            map[string]string{"zoo.cfg": zooCfg, "logback.xml": logback, "other-key": "not-managed"},
 	}
 	desiredCfg := "tickTime=3000\n"
 	desiredHash := build.ConfigHash(desiredCfg, logback)
@@ -235,8 +232,6 @@ func TestKeepRunningRevisionUsesExistingPinnedStaticConfig(t *testing.T) {
 		t.Fatalf("expected a fresh apply object with the running config, got %+v", cm)
 	}
 }
-
-func boolPtr(value bool) *bool { return &value }
 
 func TestKeepRunningRevisionRejectsUnreconstructableStaticConfig(t *testing.T) {
 	zk := testZk(3)

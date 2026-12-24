@@ -5,7 +5,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
@@ -18,13 +17,11 @@ func stalePod(name, revision, configHash string, ready bool) corev1.Pod {
 		status = corev1.ConditionTrue
 	}
 	return corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-			Annotations: map[string]string{
-				build.RevisionAnnotation:   revision,
-				build.ConfigHashAnnotation: configHash,
-			},
+		Name:      name,
+		Namespace: "default",
+		Annotations: map[string]string{
+			build.RevisionAnnotation:   revision,
+			build.ConfigHashAnnotation: configHash,
 		},
 		Status: corev1.PodStatus{Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: status}}},
 	}
@@ -51,10 +48,10 @@ func desiredStsN(revision, configHash string, replicas int32) *appsv1.StatefulSe
 		Spec: appsv1.StatefulSetSpec{
 			Replicas: &replicas,
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{
+				Annotations: map[string]string{
 					build.RevisionAnnotation:   revision,
 					build.ConfigHashAnnotation: configHash,
-				}},
+				},
 			},
 		},
 	}

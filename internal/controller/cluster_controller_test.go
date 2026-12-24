@@ -75,7 +75,7 @@ func TestSettleOperationClearsRecoveredFailure(t *testing.T) {
 func TestEndpointsExcludeTerminatingButKeepStartingPods(t *testing.T) {
 	now := metav1.Now()
 	pods := []corev1.Pod{
-		{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now}, Status: corev1.PodStatus{PodIP: "10.0.0.1"}},
+		{DeletionTimestamp: &now, Status: corev1.PodStatus{PodIP: "10.0.0.1"}},
 		{},
 		{Status: corev1.PodStatus{PodIP: "2001:db8::2"}},
 	}

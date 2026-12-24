@@ -95,7 +95,7 @@ type response struct {
 
 func (s server) configs(c *gin.Context) {
 	key := client.ObjectKey{Namespace: c.Param("namespace"), Name: c.Param("name")}
-	zk := &v1alpha1.ZookeeperCluster{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	zk := &v1alpha1.ZookeeperCluster{Name: key.Name, Namespace: key.Namespace}
 	if len(validation.IsDNS1123Label(key.Namespace)) != 0 ||
 		len(validation.IsDNS1123Subdomain(key.Name)) != 0 ||
 		build.ValidateGeneratedNames(zk) != nil {

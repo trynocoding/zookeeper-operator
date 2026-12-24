@@ -8,7 +8,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	zkv1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
@@ -16,7 +15,7 @@ import (
 
 func validCluster() *zkv1.ZookeeperCluster {
 	return &zkv1.ZookeeperCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "zk", Namespace: "default"},
+		Name: "zk", Namespace: "default",
 		Spec: zkv1.ZookeeperClusterSpec{
 			Replicas: 3,
 			Config: zkv1.ConfigSpec{
@@ -24,25 +23,19 @@ func validCluster() *zkv1.ZookeeperCluster {
 				InitLimit:               10,
 				SyncLimit:               5,
 				FourLetterWordWhitelist: []string{"ruok", "srvr", "mntr"},
-				AdminServer:             zkv1.AdminServerSpec{Enabled: boolPtr(true), Port: 8080},
-				Metrics:                 zkv1.MetricsSpec{Enabled: boolPtr(true), Port: 7000},
+				AdminServer:             zkv1.AdminServerSpec{Enabled: new(true), Port: 8080},
+				Metrics:                 zkv1.MetricsSpec{Enabled: new(true), Port: 7000},
 			},
 			Storage: zkv1.StorageSpec{Data: zkv1.StorageVolumeSpec{
 				Size:             resource.MustParse("5Gi"),
 				AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
 				VolumeMode:       corev1.PersistentVolumeFilesystem,
 				ReclaimPolicy:    zkv1.ReclaimPolicyRetain,
-				StorageClassName: stringPtr("local-path"),
+				StorageClassName: new("local-path"),
 			}},
 		},
 	}
 }
-
-func stringPtr(value string) *string { return &value }
-
-func boolPtr(value bool) *bool { return &value }
-
-func int32Ptr(value int32) *int32 { return &value }
 
 func TestValidateCreateAcceptsValidCluster(t *testing.T) {
 	zk := validCluster()
@@ -151,7 +144,7 @@ func TestValidateCreateRejectsPausedAndStopped(t *testing.T) {
 
 func TestValidateUpdateAllowsScalingPastUserPDBFloor(t *testing.T) {
 	old := validCluster()
-	old.Spec.DisruptionBudget.MinAvailable = int32Ptr(2)
+	old.Spec.DisruptionBudget.MinAvailable = new(int32(2))
 	next := old.DeepCopy()
 	next.Spec.Replicas = 5
 	if _, err := (&ZookeeperClusterValidator{}).ValidateUpdate(context.Background(), old, next); err != nil {
@@ -225,7 +218,7 @@ func TestClientTLSAdmission(t *testing.T) {
 		{"bad pull Secret name", func(s *zkv1.ZookeeperClusterSpec) {
 			s.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "other/ns"}}
 		}},
-		{"AdminServer disabled", func(s *zkv1.ZookeeperClusterSpec) { s.Config.AdminServer.Enabled = boolPtr(false) }},
+		{"AdminServer disabled", func(s *zkv1.ZookeeperClusterSpec) { s.Config.AdminServer.Enabled = new(false) }},
 		{"metrics uses TLS port", func(s *zkv1.ZookeeperClusterSpec) { s.Config.Metrics.Port = zkv1.SecureClientPort }},
 		{"wildcard plaintext", func(s *zkv1.ZookeeperClusterSpec) { s.Config.Extra = map[string]string{"clientPortAddress": "0.0.0.0"} }},
 		{"TLS downgrade", func(s *zkv1.ZookeeperClusterSpec) {
@@ -302,9 +295,9 @@ func TestValidateCreateAcceptsUnreservedConfig(t *testing.T) {
 
 func TestValidateCreateIgnoresDisabledPorts(t *testing.T) {
 	zk := validCluster()
-	zk.Spec.Config.AdminServer.Enabled = boolPtr(false)
+	zk.Spec.Config.AdminServer.Enabled = new(false)
 	zk.Spec.Config.AdminServer.Port = zkv1.DefaultClientPort
-	zk.Spec.Config.Metrics.Enabled = boolPtr(false)
+	zk.Spec.Config.Metrics.Enabled = new(false)
 	zk.Spec.Config.Metrics.Port = zkv1.DefaultClientPort
 	if _, err := (&ZookeeperClusterValidator{}).ValidateCreate(context.Background(), zk); err != nil {
 		t.Fatalf("disabled ports should not participate in collision checks: %v", err)
@@ -341,7 +334,7 @@ func TestValidateUpdateRejectsImmutableVolumeFields(t *testing.T) {
 			s.Storage.Data.VolumeMode = corev1.PersistentVolumeBlock
 		}},
 		{"ephemeral", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.Ephemeral = true }},
-		{"storage class", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.StorageClassName = stringPtr("fast") }},
+		{"storage class", func(s *zkv1.ZookeeperClusterSpec) { s.Storage.Data.StorageClassName = new("fast") }},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			old := validCluster()

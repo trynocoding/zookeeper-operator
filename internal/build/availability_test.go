@@ -31,7 +31,7 @@ func TestAvailabilityPreservesScheduling(t *testing.T) {
 					}}
 				if mode == "ZoneAware" {
 					domains = 5
-					zk.Spec.Availability.MinDomains = ptr(domains)
+					zk.Spec.Availability.MinDomains = new(domains)
 				}
 			}
 			before := zk.DeepCopy()

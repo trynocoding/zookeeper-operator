@@ -215,11 +215,9 @@ func testApplyPinnedConfig(t *testing.T, r *ClusterReconciler) {
 	const foreignAnnotation = "test.zookeeper.operator.io/note"
 	setNote := func(note string) error {
 		other := &corev1.ConfigMap{
-			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"},
-			ObjectMeta: metav1.ObjectMeta{
-				Name: staticKey.Name, Namespace: staticKey.Namespace,
-				Annotations: map[string]string{foreignAnnotation: note},
-			},
+			APIVersion: "v1", Kind: "ConfigMap",
+			Name: staticKey.Name, Namespace: staticKey.Namespace,
+			Annotations: map[string]string{foreignAnnotation: note},
 		}
 		return r.Patch(ctx, other, client.Apply, client.FieldOwner("apiserver-test-client"))
 	}
@@ -275,22 +273,22 @@ func testFinalizerPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 	// Create the object as unstructured data, like kubectl does from YAML. A
 	// typed Go client would drop false/zero values because of omitempty before
 	// the API server sees them.
-	obj := &unstructured.Unstructured{Object: map[string]interface{}{
+	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "zookeeper.operator.io/v1alpha1",
 		"kind":       "ZookeeperCluster",
-		"metadata": map[string]interface{}{
+		"metadata": map[string]any{
 			"name":      "zero-values",
 			"namespace": "default",
 		},
-		"spec": map[string]interface{}{
+		"spec": map[string]any{
 			"replicas": int64(1),
-			"config": map[string]interface{}{
-				"adminServer":    map[string]interface{}{"enabled": false},
-				"metrics":        map[string]interface{}{"enabled": false},
+			"config": map[string]any{
+				"adminServer":    map[string]any{"enabled": false},
+				"metrics":        map[string]any{"enabled": false},
 				"maxClientCnxns": int64(0),
 			},
-			"discovery": map[string]interface{}{"enabled": false},
-			"storage": map[string]interface{}{"data": map[string]interface{}{
+			"discovery": map[string]any{"enabled": false},
+			"storage": map[string]any{"data": map[string]any{
 				"size":      "1Gi",
 				"ephemeral": true,
 			}},
@@ -351,16 +349,16 @@ func testTypedClientPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 	defer cancel()
 
 	zk := &v1alpha1.ZookeeperCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "typed-zero-values", Namespace: "default"},
+		Name: "typed-zero-values", Namespace: "default",
 		Spec: v1alpha1.ZookeeperClusterSpec{
 			Replicas: 1,
 			Config: v1alpha1.ConfigSpec{
-				AdminServer:    v1alpha1.AdminServerSpec{Enabled: boolPtr(false)},
-				Metrics:        v1alpha1.MetricsSpec{Enabled: boolPtr(false)},
-				MaxClientCnxns: int32Ptr(0),
+				AdminServer:    v1alpha1.AdminServerSpec{Enabled: new(false)},
+				Metrics:        v1alpha1.MetricsSpec{Enabled: new(false)},
+				MaxClientCnxns: new(int32(0)),
 			},
-			Scheduling: v1alpha1.SchedulingSpec{PreStopDelaySeconds: int64Ptr(0)},
-			Discovery:  v1alpha1.DiscoverySpec{Enabled: boolPtr(false)},
+			Scheduling: v1alpha1.SchedulingSpec{PreStopDelaySeconds: new(int64(0))},
+			Discovery:  v1alpha1.DiscoverySpec{Enabled: new(false)},
 			Storage: v1alpha1.StorageSpec{Data: v1alpha1.StorageVolumeSpec{
 				Size:      resource.MustParse("1Gi"),
 				Ephemeral: true,
@@ -398,10 +396,10 @@ func testTypedClientPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 	}
 
 	bad := &v1alpha1.ZookeeperCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "typed-zero-grace", Namespace: "default"},
+		Name: "typed-zero-grace", Namespace: "default",
 		Spec: v1alpha1.ZookeeperClusterSpec{
 			Replicas:   1,
-			Scheduling: v1alpha1.SchedulingSpec{TerminationGracePeriodSeconds: int64Ptr(0)},
+			Scheduling: v1alpha1.SchedulingSpec{TerminationGracePeriodSeconds: new(int64(0))},
 			Storage: v1alpha1.StorageSpec{Data: v1alpha1.StorageVolumeSpec{
 				Size:      resource.MustParse("1Gi"),
 				Ephemeral: true,
@@ -418,25 +416,21 @@ func testTypedClientPreservesZeroValues(t *testing.T, r *ClusterReconciler) {
 	}
 }
 
-func int32Ptr(value int32) *int32 { return &value }
-
-func int64Ptr(value int64) *int64 { return &value }
-
 func testTerminationGracePeriodMustBePositive(t *testing.T, r *ClusterReconciler) {
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
-	obj := &unstructured.Unstructured{Object: map[string]interface{}{
+	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "zookeeper.operator.io/v1alpha1",
 		"kind":       "ZookeeperCluster",
-		"metadata": map[string]interface{}{
+		"metadata": map[string]any{
 			"name":      "zero-grace",
 			"namespace": "default",
 		},
-		"spec": map[string]interface{}{
+		"spec": map[string]any{
 			"replicas":   int64(1),
-			"scheduling": map[string]interface{}{"terminationGracePeriodSeconds": int64(0)},
-			"storage": map[string]interface{}{"data": map[string]interface{}{
+			"scheduling": map[string]any{"terminationGracePeriodSeconds": int64(0)},
+			"storage": map[string]any{"data": map[string]any{
 				"size":      "1Gi",
 				"ephemeral": true,
 			}},
@@ -461,8 +455,8 @@ func testNotReadyEviction(t *testing.T, r *ClusterReconciler) {
 	var victim *corev1.Pod
 	for ordinal := range 3 {
 		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("%s-%d", zk.Name, ordinal), Namespace: zk.Namespace, Labels: build.SelectorLabels(zk)},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "zk", Image: "zookeeper:3.9.7"}}},
+			Name: fmt.Sprintf("%s-%d", zk.Name, ordinal), Namespace: zk.Namespace, Labels: build.SelectorLabels(zk),
+			Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "zk", Image: "zookeeper:3.9.7"}}},
 		}
 		if err := r.Create(ctx, pod); err != nil {
 			t.Fatal(err)
@@ -498,7 +492,7 @@ func testNotReadyEviction(t *testing.T, r *ClusterReconciler) {
 			t.Fatal(err)
 		}
 		return r.SubResource("eviction").Create(ctx, victim, &policyv1.Eviction{
-			ObjectMeta:    metav1.ObjectMeta{Name: victim.Name, Namespace: victim.Namespace},
+			Name: victim.Name, Namespace: victim.Namespace,
 			DeleteOptions: &metav1.DeleteOptions{DryRun: []string{metav1.DryRunAll}},
 		})
 	}
@@ -543,7 +537,7 @@ func testExpansionConflict(t *testing.T, r *ClusterReconciler) {
 	zk := testZk(1)
 	zk.Name = "growth"
 	zk.Spec.Storage.Data.Size = resource.MustParse("1Gi")
-	sc := &storagev1.StorageClass{ObjectMeta: metav1.ObjectMeta{Name: "grow"}, Provisioner: "test.example.org", AllowVolumeExpansion: boolPtr(true)}
+	sc := &storagev1.StorageClass{Name: "grow", Provisioner: "test.example.org", AllowVolumeExpansion: new(true)}
 	zk.Spec.Storage.Data.StorageClassName = &sc.Name
 	if err := r.Create(ctx, sc); err != nil {
 		t.Fatal(err)

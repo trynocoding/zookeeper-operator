@@ -53,14 +53,14 @@ cp %[1]s/ca.crt %[2]s/ca.crt`, clientTLSSecretDir, clientTLSRuntimeDir)
 		v1alpha1.SecureClientPort, clientTLSRuntimeDir)
 
 	return []corev1.Volume{
-		{Name: clientTLSSecretVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
+		{Name: clientTLSSecretVolume, Secret: &corev1.SecretVolumeSource{
 			SecretName: in.Cluster.Spec.ClientTLS.SecretName,
 			Items: []corev1.KeyToPath{
 				{Key: corev1.TLSCertKey, Path: corev1.TLSCertKey},
 				{Key: corev1.TLSPrivateKeyKey, Path: corev1.TLSPrivateKeyKey},
 				{Key: ClientTLSCAKey, Path: ClientTLSCAKey},
 			},
-		}}},
-		{Name: clientTLSRuntime, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
+		}},
+		{Name: clientTLSRuntime, EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}},
 	}
 }

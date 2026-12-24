@@ -43,7 +43,7 @@ func (r *ClusterReconciler) reconcileStorage(ctx context.Context, zk *v1alpha1.Z
 				}
 			}
 		}
-		for ordinal := int32(0); ordinal < target; ordinal++ {
+		for ordinal := range target {
 			total++
 			name := template.Name + "-" + build.PodName(zk, ordinal)
 			claim := claims[name]

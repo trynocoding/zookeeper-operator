@@ -68,9 +68,9 @@ func configureClientAuth(secretName string, server *corev1.Container) corev1.Vol
 	})
 	return corev1.Volume{
 		Name: jaasVolume,
-		VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: secretName, DefaultMode: ptr(int32(0o440)),
+		Secret: &corev1.SecretVolumeSource{
+			SecretName: secretName, DefaultMode: new(int32(0o440)),
 			Items: []corev1.KeyToPath{{Key: JAASConfigKey, Path: JAASConfigKey}},
-		}},
+		},
 	}
 }

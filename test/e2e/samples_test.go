@@ -16,7 +16,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	zkapi "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
@@ -139,7 +138,7 @@ var _ = Describe("Sample configurations", Serial, func() {
 		var occupied []string
 		for _, pod := range pods(Default, ctx, name) {
 			occupied = append(occupied, zones[pod.Spec.NodeName])
-			Expect(pod.Spec.TerminationGracePeriodSeconds).To(Equal(ptr.To(int64(120))))
+			Expect(pod.Spec.TerminationGracePeriodSeconds).To(Equal(new(int64(120))))
 			Expect(pod.Spec.NodeSelector).To(HaveKeyWithValue("kubernetes.io/os", "linux"))
 			Expect(pod.Spec.Affinity).NotTo(BeNil())
 			Expect(pod.Spec.Affinity.PodAntiAffinity).NotTo(BeNil())

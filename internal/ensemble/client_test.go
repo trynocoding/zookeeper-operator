@@ -52,6 +52,8 @@ func TestParseConfigWithoutMembers(t *testing.T) {
 
 func TestParseConfigRejectsMalformedMembers(t *testing.T) {
 	for _, raw := range []string{
+		"server.1=host:2888;2181\nversion=1\n",
+		"server.1=host:2888:3888:participant:extra;2181\nversion=1\n",
 		"server.1=:2888:3888:participant;2181\nversion=1\n",
 		"server.1=host:not-a-port:3888:participant;2181\nversion=1\n",
 		"server.1=host:2888:3888:stranger;2181\nversion=1\n",
@@ -77,5 +79,18 @@ func TestMemberServerLine(t *testing.T) {
 	want := "server.4=zk-3.zk-headless.default.svc.cluster.local:2888:3888:participant;2181"
 	if got := m.ServerLine(); got != want {
 		t.Fatalf("ServerLine = %q, want %q", got, want)
+	}
+}
+
+func BenchmarkParseConfig(b *testing.B) {
+	const raw = `server.3=zk-2.zk-headless.default.svc.cluster.local:2888:3888:participant;2181
+server.1=zk-0.zk-headless.default.svc.cluster.local:2888:3888:participant;2181
+server.2=zk-1.zk-headless.default.svc.cluster.local:2888:3888:observer;2181
+version=100000000
+`
+	for b.Loop() {
+		if _, err := ParseConfig(raw); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

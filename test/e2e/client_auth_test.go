@@ -13,7 +13,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/zookeeper-operator/zookeeper-operator/internal/build"
@@ -129,7 +128,7 @@ func reconciliations(g Gomega, ctx context.Context) int {
 		"/api/v1/namespaces/zookeeper-operator-system/services/zookeeper-operator-metrics:metrics/proxy/metrics")
 	g.Expect(err).NotTo(HaveOccurred())
 	total := 0
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if !strings.HasPrefix(line, "controller_runtime_reconcile_total{") {
 			continue
 		}
@@ -165,7 +164,7 @@ func manageJAASUsers(ctx context.Context, name string) func(context.Context) {
 		secret := &corev1.Secret{
 			ObjectMeta: fixtureMetadata(name),
 			Type:       build.JAASUsersSecretType,
-			Immutable:  ptr.To(true),
+			Immutable:  new(true),
 			StringData: map[string]string{jaasTestUser: password},
 		}
 		Expect(kube.Create(ctx, secret)).To(Succeed())

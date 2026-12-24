@@ -1,6 +1,7 @@
 package ensemble
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha1" //nolint:gosec // ZooKeeper digest authentication requires SHA-1.
 	"crypto/tls"
@@ -11,7 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -129,7 +130,7 @@ func ParseConfig(raw string) (*Config, error) {
 	cfg := &Config{Raw: raw}
 	seenVersion := false
 	seenIDs := map[int32]struct{}{}
-	for _, line := range strings.Split(raw, "\n") {
+	for line := range strings.SplitSeq(raw, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -160,7 +161,7 @@ func ParseConfig(raw string) (*Config, error) {
 	if len(cfg.Members) == 0 || !seenVersion {
 		return nil, ErrNoDynamicConfig
 	}
-	sort.Slice(cfg.Members, func(i, j int) bool { return cfg.Members[i].ID < cfg.Members[j].ID })
+	slices.SortFunc(cfg.Members, func(a, b Member) int { return cmp.Compare(a.ID, b.ID) })
 	return cfg, nil
 }
 
@@ -172,8 +173,10 @@ func parseMember(key, value string) (Member, error) {
 	}
 
 	address, clientPortText, _ := strings.Cut(value, ";")
-	parts := strings.Split(address, ":")
-	if len(parts) < 3 || len(parts) > 4 || parts[0] == "" {
+	host, ports, _ := strings.Cut(address, ":")
+	quorum, rest, ok := strings.Cut(ports, ":")
+	election, role, _ := strings.Cut(rest, ":")
+	if !ok || host == "" || strings.Contains(role, ":") {
 		return Member{}, fmt.Errorf("invalid server address %q", value)
 	}
 	parsePort := func(text string) (int32, error) {
@@ -183,20 +186,20 @@ func parseMember(key, value string) (Member, error) {
 		}
 		return int32(p), nil
 	}
-	quorumPort, err := parsePort(parts[1])
+	quorumPort, err := parsePort(quorum)
 	if err != nil {
 		return Member{}, fmt.Errorf("server %d: %w", id, err)
 	}
-	electionPort, err := parsePort(parts[2])
+	electionPort, err := parsePort(election)
 	if err != nil {
 		return Member{}, fmt.Errorf("server %d: %w", id, err)
 	}
-	member := Member{ID: int32(id), Host: parts[0], Role: "participant", QuorumPort: quorumPort, ElectionPort: electionPort}
-	if len(parts) == 4 && parts[3] != "" {
-		if parts[3] != "participant" && parts[3] != "observer" {
-			return Member{}, fmt.Errorf("server %d: invalid role %q", id, parts[3])
+	member := Member{ID: int32(id), Host: host, Role: "participant", QuorumPort: quorumPort, ElectionPort: electionPort}
+	if role != "" {
+		if role != "participant" && role != "observer" {
+			return Member{}, fmt.Errorf("server %d: invalid role %q", id, role)
 		}
-		member.Role = parts[3]
+		member.Role = role
 	}
 	if clientPortText != "" {
 		if host, port, err := net.SplitHostPort(clientPortText); err == nil {
@@ -314,7 +317,7 @@ func (c *ZKClient) fourLetterMode(ctx context.Context, ip string) (string, int64
 	var mode string
 	var epoch int64
 	var epochSeen bool
-	for _, line := range strings.Split(string(body), "\n") {
+	for line := range strings.SplitSeq(string(body), "\n") {
 		line = strings.TrimSpace(line)
 		if value, ok := strings.CutPrefix(line, "Mode:"); ok {
 			mode = strings.ToLower(strings.TrimSpace(value))

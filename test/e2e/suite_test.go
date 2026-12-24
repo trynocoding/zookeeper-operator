@@ -25,7 +25,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -91,7 +90,7 @@ var _ = BeforeSuite(func(ctx SpecContext) {
 
 	By("starting a client outside the ZooKeeper pods")
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: clientPod, Namespace: namespace},
+		Name: clientPod, Namespace: namespace,
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
 			Containers:    []corev1.Container{{Name: "probe", Image: "zookeeper:" + zkTag, Command: []string{"sleep", "3600"}}},
@@ -156,7 +155,7 @@ func create(ctx context.Context, cr *unstructured.Unstructured) string {
 func deleteCluster(ctx context.Context, name string) {
 	GinkgoHelper()
 	key := client.ObjectKey{Namespace: namespace, Name: name}
-	cr := &zkapi.ZookeeperCluster{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	cr := &zkapi.ZookeeperCluster{Name: name, Namespace: namespace}
 	Expect(client.IgnoreNotFound(kube.Delete(ctx, cr, client.PropagationPolicy(metav1.DeletePropagationForeground)))).To(Succeed())
 	Eventually(ctx, func(ctx context.Context) error {
 		err := kube.Get(ctx, key, cr)
@@ -178,7 +177,7 @@ func get[T client.Object](g Gomega, ctx context.Context, name string, out T) T {
 
 func patch(ctx context.Context, name, merge string) {
 	GinkgoHelper()
-	cr := &zkapi.ZookeeperCluster{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	cr := &zkapi.ZookeeperCluster{Name: name, Namespace: namespace}
 	Expect(kube.Patch(ctx, cr, client.RawPatch(types.MergePatchType, []byte(merge)))).To(Succeed())
 }
 
@@ -352,7 +351,7 @@ func wantBoundClaims(g Gomega, ctx context.Context, name string, n int) []corev1
 	g.Expect(pvcs).To(HaveLen(n))
 	for _, pvc := range pvcs {
 		g.Expect(pvc.Status.Phase).To(Equal(corev1.ClaimBound), "claim %s", pvc.Name)
-		g.Expect(pvc.Spec.StorageClassName).To(Equal(ptr.To("local-path")))
+		g.Expect(pvc.Spec.StorageClassName).To(Equal(new("local-path")))
 	}
 	return pvcs
 }

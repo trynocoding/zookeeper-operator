@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -31,20 +32,18 @@ func BuildStatefulSet(in BuildInput, configHash string) *appsv1.StatefulSet {
 	volumes = append(volumes,
 		corev1.Volume{
 			Name: ConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{
-				ConfigMap: &corev1.ConfigMapVolumeSource{
-					LocalObjectReference: corev1.LocalObjectReference{Name: ConfigMapName(c)},
-				},
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				Name: ConfigMapName(c),
 			},
 		},
 		corev1.Volume{
 			Name: StaticConfigVolumeName,
-			VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
-				LocalObjectReference: corev1.LocalObjectReference{Name: StaticConfigMapName(c, configHash)},
-			}},
+			ConfigMap: &corev1.ConfigMapVolumeSource{
+				Name: StaticConfigMapName(c, configHash),
+			},
 		},
-		corev1.Volume{Name: LogsVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
-		corev1.Volume{Name: TmpVolumeName, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}},
+		corev1.Volume{Name: LogsVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		corev1.Volume{Name: TmpVolumeName, EmptyDir: &corev1.EmptyDirVolumeSource{}},
 	)
 
 	initContainer := corev1.Container{
@@ -184,13 +183,13 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 
 	podSpec := corev1.PodSpec{
 		TerminationGracePeriodSeconds: &grace,
-		AutomountServiceAccountToken:  ptr(false),
+		AutomountServiceAccountToken:  new(false),
 		SecurityContext: &corev1.PodSecurityContext{
-			RunAsNonRoot:        ptr(true),
-			RunAsUser:           ptr[int64](1000),
-			RunAsGroup:          ptr[int64](1000),
-			FSGroup:             ptr[int64](1000),
-			FSGroupChangePolicy: ptr(corev1.FSGroupChangeOnRootMismatch),
+			RunAsNonRoot:        new(true),
+			RunAsUser:           new(int64(1000)),
+			RunAsGroup:          new(int64(1000)),
+			FSGroup:             new(int64(1000)),
+			FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),
 			SeccompProfile:      &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 		},
 		NodeSelector:              c.Spec.Scheduling.NodeSelector,
@@ -205,25 +204,21 @@ cp /static-config/logback.xml /data/conf/logback.xml`},
 	}
 
 	template := corev1.PodTemplateSpec{
-		ObjectMeta: metav1.ObjectMeta{
-			Labels:      podLabels,
-			Annotations: podAnnotations,
-		},
-		Spec: podSpec,
+		Labels:      podLabels,
+		Annotations: podAnnotations,
+		Spec:        podSpec,
 	}
 	template.Annotations[ConfigHashAnnotation] = configHash
 	revision := revisionHash(template)
 	template.Annotations[RevisionAnnotation] = revision
 
 	return &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      Name(c),
-			Namespace: c.Namespace,
-			Labels:    labels,
-		},
+		Name:      Name(c),
+		Namespace: c.Namespace,
+		Labels:    labels,
 		Spec: appsv1.StatefulSetSpec{
 			ServiceName:         HeadlessServiceName(c),
-			Replicas:            ptr(in.Replicas),
+			Replicas:            new(in.Replicas),
 			PodManagementPolicy: appsv1.ParallelPodManagement,
 			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{
 				Type: appsv1.OnDeleteStatefulSetStrategyType,
@@ -242,7 +237,7 @@ func podSpread(c *v1alpha1.ZookeeperCluster) []corev1.TopologySpreadConstraint {
 	}
 	domains := c.Spec.Availability.MinDomains
 	if domains == nil {
-		domains = ptr(int32(3))
+		domains = new(int32(3))
 	}
 	return append(constraints[:len(constraints):len(constraints)], corev1.TopologySpreadConstraint{
 		MaxSkew: 1, MinDomains: domains, TopologyKey: corev1.LabelTopologyZone,
@@ -287,10 +282,8 @@ func storageVolumes(c *v1alpha1.ZookeeperCluster) ([]corev1.Volume, []corev1.Per
 		if spec.Ephemeral {
 			sizeLimit := spec.Size
 			volumes = append(volumes, corev1.Volume{
-				Name: name,
-				VolumeSource: corev1.VolumeSource{
-					EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &sizeLimit},
-				},
+				Name:     name,
+				EmptyDir: &corev1.EmptyDirVolumeSource{SizeLimit: &sizeLimit},
 			})
 			return
 		}
@@ -307,10 +300,8 @@ func storageVolumes(c *v1alpha1.ZookeeperCluster) ([]corev1.Volume, []corev1.Per
 			labels[ClusterUIDLabel] = string(c.UID)
 		}
 		pvcs = append(pvcs, corev1.PersistentVolumeClaim{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:   name,
-				Labels: labels,
-			},
+			Name:   name,
+			Labels: labels,
 			Spec: corev1.PersistentVolumeClaimSpec{
 				AccessModes:      accessModes,
 				StorageClassName: spec.StorageClassName,
@@ -378,21 +369,21 @@ func probes(c *v1alpha1.ZookeeperCluster) (*corev1.Probe, *corev1.Probe, *corev1
 	}
 
 	startup := &corev1.Probe{
-		ProbeHandler:        corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"/bin/sh", "-c", ruok}}},
+		Exec:                &corev1.ExecAction{Command: []string{"/bin/sh", "-c", ruok}},
 		InitialDelaySeconds: 5,
 		PeriodSeconds:       5,
 		TimeoutSeconds:      3,
 		FailureThreshold:    60,
 	}
 	liveness := &corev1.Probe{
-		ProbeHandler:        corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"/bin/sh", "-c", ruok}}},
+		Exec:                &corev1.ExecAction{Command: []string{"/bin/sh", "-c", ruok}},
 		InitialDelaySeconds: 10,
 		PeriodSeconds:       10,
 		TimeoutSeconds:      3,
 		FailureThreshold:    3,
 	}
 	readiness := &corev1.Probe{
-		ProbeHandler:        corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{"/bin/sh", "-c", srvr}}},
+		Exec:                &corev1.ExecAction{Command: []string{"/bin/sh", "-c", srvr}},
 		InitialDelaySeconds: 10,
 		PeriodSeconds:       5,
 		TimeoutSeconds:      3,
@@ -403,21 +394,19 @@ func probes(c *v1alpha1.ZookeeperCluster) (*corev1.Probe, *corev1.Probe, *corev1
 
 func containerSecurityContext() *corev1.SecurityContext {
 	return &corev1.SecurityContext{
-		AllowPrivilegeEscalation: ptr(false),
-		ReadOnlyRootFilesystem:   ptr(true),
+		AllowPrivilegeEscalation: new(false),
+		ReadOnlyRootFilesystem:   new(true),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-		RunAsNonRoot:             ptr(true),
+		RunAsNonRoot:             new(true),
 	}
 }
 
 func revisionHash(template corev1.PodTemplateSpec) string {
-	clone := template.DeepCopy()
-	if clone.Annotations != nil {
-		delete(clone.Annotations, RevisionAnnotation)
+	if _, ok := template.Annotations[RevisionAnnotation]; ok {
+		template.Annotations = maps.Clone(template.Annotations)
+		delete(template.Annotations, RevisionAnnotation)
 	}
-	data, _ := json.Marshal(clone)
+	data, _ := json.Marshal(&template)
 	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])[:16]
+	return hex.EncodeToString(sum[:8])
 }
-
-func ptr[T any](v T) *T { return &v }

@@ -16,7 +16,6 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
@@ -111,9 +110,9 @@ func testTLSSecretForKey(t *testing.T, namespace, server string, key crypto.Sign
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "client-tls", Namespace: namespace},
-		Type:       corev1.SecretTypeTLS,
-		Immutable:  boolPtr(true),
+		Name: "client-tls", Namespace: namespace,
+		Type:      corev1.SecretTypeTLS,
+		Immutable: new(true),
 		Data: map[string][]byte{
 			corev1.TLSCertKey:       certPEM,
 			corev1.TLSPrivateKeyKey: pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: private}),

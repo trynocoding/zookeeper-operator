@@ -10,7 +10,6 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	zkapi "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
@@ -82,7 +81,7 @@ var _ = Describe("Membership fault recovery", Serial, func() {
 			g.Expect(cfg.Members).To(HaveLen(2))
 			g.Expect(cfg.Members[0].ID).To(Equal(int32(1)))
 			g.Expect(cfg.Members[1].ID).To(Equal(int32(2)))
-			g.Expect(get(g, ctx, name, &appsv1.StatefulSet{}).Spec.Replicas).To(Equal(ptr.To(int32(3))))
+			g.Expect(get(g, ctx, name, &appsv1.StatefulSet{}).Spec.Replicas).To(Equal(new(int32(3))))
 			current := get(g, ctx, name, &zkapi.ZookeeperCluster{})
 			g.Expect(current.Status.Operation.Phase).To(Equal(zkapi.OperationPhaseFailed))
 			g.Expect(current.Status.Operation.Message).To(ContainSubstring(shrinkDenial))
@@ -135,7 +134,7 @@ var _ = Describe("Membership fault recovery", Serial, func() {
 		stillCommitted, err := readEnsembleConfig(ctx, observer)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(stillCommitted.Version).To(Equal(committed.Version))
-		Expect(get(Default, ctx, name, &appsv1.StatefulSet{}).Spec.Replicas).To(Equal(ptr.To(int32(3))))
+		Expect(get(Default, ctx, name, &appsv1.StatefulSet{}).Spec.Replicas).To(Equal(new(int32(3))))
 
 		By("resuming from the committed configuration without another reconfiguration")
 		allowResize(ctx)

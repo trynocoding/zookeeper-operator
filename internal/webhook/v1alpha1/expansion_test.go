@@ -45,7 +45,7 @@ func TestExpansionPreflight(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			old := validCluster()
 			old.UID = "owner"
-			pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: "data-zk-0", Namespace: old.Namespace, Labels: map[string]string{build.ClusterUIDLabel: string(old.UID)}}}
+			pvc := &corev1.PersistentVolumeClaim{Name: "data-zk-0", Namespace: old.Namespace, Labels: map[string]string{build.ClusterUIDLabel: string(old.UID)}}
 			path := "spec.storage.data.size"
 			if tc.logVolume {
 				old.Spec.Storage.TransactionLog = &zkv1.StorageVolumeSpec{Size: resource.MustParse("1Gi")}

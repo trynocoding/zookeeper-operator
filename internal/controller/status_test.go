@@ -15,11 +15,9 @@ import (
 
 func readyPod(name string, configHash string) corev1.Pod {
 	return corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        name,
-			Namespace:   "default",
-			Annotations: map[string]string{build.ConfigHashAnnotation: configHash},
-		},
+		Name:        name,
+		Namespace:   "default",
+		Annotations: map[string]string{build.ConfigHashAnnotation: configHash},
 		Status: corev1.PodStatus{
 			Phase: corev1.PodRunning,
 			Conditions: []corev1.PodCondition{
@@ -37,7 +35,7 @@ func healthyObserved() *observed {
 		{ID: 1, Host: "zk-0"}, {ID: 2, Host: "zk-1"}, {ID: 3, Host: "zk-2"},
 	}}
 	return &observed{
-		sts:    &appsv1.StatefulSet{Status: appsv1.StatefulSetStatus{Replicas: 3}, Spec: appsv1.StatefulSetSpec{Replicas: ptrInt32(3)}},
+		sts:    &appsv1.StatefulSet{Status: appsv1.StatefulSetStatus{Replicas: 3}, Spec: appsv1.StatefulSetSpec{Replicas: new(int32(3))}},
 		config: cfg,
 		pods:   []corev1.Pod{readyPod("zk-0", "h"), readyPod("zk-1", "h"), readyPod("zk-2", "h")},
 		members: []ensemble.MemberStatus{
@@ -47,8 +45,6 @@ func healthyObserved() *observed {
 		},
 	}
 }
-
-func ptrInt32(v int32) *int32 { return &v }
 
 func TestComputeStatusAvailable(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}

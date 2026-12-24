@@ -6,7 +6,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	v1alpha1 "github.com/zookeeper-operator/zookeeper-operator/api/v1alpha1"
 	"github.com/zookeeper-operator/zookeeper-operator/internal/ensemble"
@@ -14,7 +13,7 @@ import (
 
 func testCluster() *v1alpha1.ZookeeperCluster {
 	return &v1alpha1.ZookeeperCluster{
-		ObjectMeta: metav1.ObjectMeta{Name: "zk", Namespace: "default", UID: "test-uid"},
+		Name: "zk", Namespace: "default", UID: "test-uid",
 		Spec: v1alpha1.ZookeeperClusterSpec{
 			Replicas: 3,
 			Image: v1alpha1.ImageSpec{
@@ -26,13 +25,13 @@ func testCluster() *v1alpha1.ZookeeperCluster {
 				TickTime:                2000,
 				InitLimit:               10,
 				SyncLimit:               5,
-				MaxClientCnxns:          int32Ptr(60),
+				MaxClientCnxns:          new(int32(60)),
 				GlobalOutstandingLimit:  1000,
 				SnapCount:               100000,
 				PreAllocSize:            65536,
 				Autopurge:               v1alpha1.AutopurgeSpec{SnapRetainCount: 3, PurgeInterval: "6h"},
-				AdminServer:             v1alpha1.AdminServerSpec{Enabled: boolPtr(true), Port: 8080},
-				Metrics:                 v1alpha1.MetricsSpec{Enabled: boolPtr(true), Port: 7000},
+				AdminServer:             v1alpha1.AdminServerSpec{Enabled: new(true), Port: 8080},
+				Metrics:                 v1alpha1.MetricsSpec{Enabled: new(true), Port: 7000},
 				FourLetterWordWhitelist: []string{"ruok", "srvr", "mntr"},
 			},
 			Storage: v1alpha1.StorageSpec{
@@ -42,7 +41,7 @@ func testCluster() *v1alpha1.ZookeeperCluster {
 				},
 			},
 			Observability: v1alpha1.ObservabilitySpec{Logging: v1alpha1.LoggingSpec{Level: "INFO", Format: "plain"}},
-			Discovery:     v1alpha1.DiscoverySpec{Enabled: boolPtr(true)},
+			Discovery:     v1alpha1.DiscoverySpec{Enabled: new(true)},
 			Upgrade:       v1alpha1.UpgradeSpec{Strategy: v1alpha1.UpgradeStrategyRollingUpdate},
 		},
 	}
@@ -301,8 +300,8 @@ func TestBuildAdvertisesOnlyEnabledPorts(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			zc := testCluster()
-			zc.Spec.Config.AdminServer.Enabled = boolPtr(tc.admin)
-			zc.Spec.Config.Metrics.Enabled = boolPtr(tc.metrics)
+			zc.Spec.Config.AdminServer.Enabled = new(tc.admin)
+			zc.Spec.Config.Metrics.Enabled = new(tc.metrics)
 			// A disabled port can overlap an enabled port or a fixed ZooKeeper port.
 			if !tc.admin {
 				zc.Spec.Config.AdminServer.Port = v1alpha1.DefaultClientPort
@@ -347,7 +346,7 @@ func TestUserDisruptionBudgetOnlyRaisesSafetyFloor(t *testing.T) {
 	for _, tc := range []struct{ user, observed, want int32 }{
 		{2, 0, 3}, {2, 4, 4}, {5, 4, 5},
 	} {
-		zc.Spec.DisruptionBudget.MinAvailable = int32Ptr(tc.user)
+		zc.Spec.DisruptionBudget.MinAvailable = new(tc.user)
 		if got := PodDisruptionBudget(zc, tc.observed).Spec.MinAvailable.IntVal; got != tc.want {
 			t.Errorf("user=%d observed=%d: got %d, want %d", tc.user, tc.observed, got, tc.want)
 		}
@@ -390,7 +389,7 @@ func TestRenderZooCfgRejectsServerKey(t *testing.T) {
 
 func TestAdminServerDisabledRequires4lw(t *testing.T) {
 	zc := testCluster()
-	zc.Spec.Config.AdminServer.Enabled = boolPtr(false)
+	zc.Spec.Config.AdminServer.Enabled = new(false)
 	zc.Spec.Config.FourLetterWordWhitelist = []string{"ruok"}
 	if _, err := RenderZooCfg(zc); err == nil {
 		t.Fatal("expected missing srvr whitelist to be rejected")
@@ -400,10 +399,6 @@ func TestAdminServerDisabledRequires4lw(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
-
-func boolPtr(value bool) *bool { return &value }
-
-func int32Ptr(value int32) *int32 { return &value }
 
 func TestNilOptionalFieldsUseDefaults(t *testing.T) {
 	zc := testCluster()
@@ -499,5 +494,47 @@ func TestPreStopBudget(t *testing.T) {
 				t.Fatalf("terminationGracePeriodSeconds = %d, want %d", got, tc.wantGrace)
 			}
 		})
+	}
+}
+
+func BenchmarkRenderZooCfg(b *testing.B) {
+	c := testCluster()
+	for b.Loop() {
+		if _, err := RenderZooCfg(c); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkBuild(b *testing.B) {
+	c := testCluster()
+	in := BuildInput{Cluster: c, ClusterDomain: "cluster.local", Replicas: c.Spec.Replicas, Seed: SeedMembers(c, "cluster.local")}
+	for b.Loop() {
+		if _, err := Build(in); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func TestBuildPreservesInputAndOrdersDiscovery(t *testing.T) {
+	c := testCluster()
+	members := []ensemble.Member{{ID: 2, Host: "second"}, {ID: 1, Host: "first"}}
+	res, err := Build(BuildInput{Cluster: c, Seed: members, ClusterDomain: "cluster.local"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if members[0].ID != 2 || members[1].ID != 1 {
+		t.Fatal("Build reordered the caller's members")
+	}
+	if got := res.Discovery.Data["ZOOKEEPER_HOSTS"]; got != "first:2181,second:2181" {
+		t.Fatalf("unexpected discovery hosts %q", got)
+	}
+	if got := res.ConfigMap.Data[DynamicConfigSeedKey]; !strings.HasPrefix(got, "server.1=first:") {
+		t.Fatalf("unexpected seed %q", got)
+	}
+	template := res.StatefulSet.Spec.Template
+	want := template.Annotations[RevisionAnnotation]
+	if revisionHash(template) != want || template.Annotations[RevisionAnnotation] != want {
+		t.Fatal("recomputing the revision changed the hash or the original annotation")
 	}
 }

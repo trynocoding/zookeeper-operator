@@ -42,8 +42,8 @@ func TestEnsureSuperUserPinsSASLCredential(t *testing.T) {
 	}
 	credential := func(mutate func(*corev1.Secret)) *corev1.Secret {
 		secret := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: build.SuperUserSecretName(zk), Namespace: zk.Namespace},
-			Immutable:  ptr.To(true),
+			Name: build.SuperUserSecretName(zk), Namespace: zk.Namespace,
+			Immutable: new(true),
 			Data: map[string][]byte{
 				superUserNameKey: []byte(pinned.username), superUserPassKey: []byte(pinned.password),
 			},
@@ -120,10 +120,10 @@ func TestEnsureSuperUserPinsSASLCredential(t *testing.T) {
 
 func jaasAccounts(namespace, name string) *corev1.Secret {
 	return &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
-		Type:       build.JAASUsersSecretType,
-		Immutable:  ptr.To(true),
-		Data:       map[string][]byte{"app": []byte("app-test-password")},
+		Namespace: namespace, Name: name,
+		Type:      build.JAASUsersSecretType,
+		Immutable: new(true),
+		Data:      map[string][]byte{"app": []byte("app-test-password")},
 	}
 }
 
@@ -229,10 +229,10 @@ func TestEnsureServerJAASPinsAccountRevisions(t *testing.T) {
 	zk.UID = "cluster-uid"
 	zk.Spec.ClientAuth = &v1alpha1.ClientAuthSpec{UsersSecretName: "accounts-v1"}
 	users := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: zk.Namespace, Name: "accounts-v1", UID: "accounts-v1-uid"},
-		Type:       build.JAASUsersSecretType,
-		Immutable:  ptr.To(true),
-		Data:       map[string][]byte{"app": []byte("app-test-password")},
+		Namespace: zk.Namespace, Name: "accounts-v1", UID: "accounts-v1-uid",
+		Type:      build.JAASUsersSecretType,
+		Immutable: new(true),
+		Data:      map[string][]byte{"app": []byte("app-test-password")},
 	}
 	v2 := users.DeepCopy()
 	v2.Name, v2.UID = "accounts-v2", "accounts-v2-uid"
@@ -326,10 +326,10 @@ func TestEnsureServerJAASFailsClosedOnInvalidAccounts(t *testing.T) {
 	zk := testZk(3)
 	zk.Spec.ClientAuth = &v1alpha1.ClientAuthSpec{UsersSecretName: "accounts"}
 	users := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Namespace: zk.Namespace, Name: "accounts"},
-		Type:       build.JAASUsersSecretType,
-		Immutable:  ptr.To(true),
-		Data:       map[string][]byte{"app": []byte("never-echo-this\nprivate-data")},
+		Namespace: zk.Namespace, Name: "accounts",
+		Type:      build.JAASUsersSecretType,
+		Immutable: new(true),
+		Data:      map[string][]byte{"app": []byte("never-echo-this\nprivate-data")},
 	}
 	scheme := testScheme(t)
 	r := &ClusterReconciler{Client: fake.NewClientBuilder().WithScheme(scheme).WithObjects(users).Build(), Scheme: scheme}
@@ -361,7 +361,7 @@ func TestMapAccountsSecretEnqueuesClustersThatUseIt(t *testing.T) {
 		cluster("default", "without-client-auth", ""),
 		cluster("other-namespace", "uses-accounts-elsewhere", "accounts"),
 	).Build()}
-	want := []ctrl.Request{{NamespacedName: client.ObjectKey{Namespace: "default", Name: "uses-accounts"}}}
+	want := []ctrl.Request{{Namespace: "default", Name: "uses-accounts"}}
 	if got := r.mapAccountsSecret(t.Context(), accounts); !reflect.DeepEqual(got, want) {
 		t.Fatalf("enqueued %v, want %v", got, want)
 	}

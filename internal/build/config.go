@@ -1,10 +1,11 @@
 package build
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,41 +58,52 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 	}
 
 	var b strings.Builder
-	line := func(key string, value any) {
-		fmt.Fprintf(&b, "%s=%v\n", key, value)
+	b.Grow(640)
+	line := func(key, value string) {
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.WriteString(value)
+		b.WriteByte('\n')
+	}
+	number := func(key string, value int64) {
+		var buf [20]byte
+		b.WriteString(key)
+		b.WriteByte('=')
+		b.Write(strconv.AppendInt(buf[:0], value, 10))
+		b.WriteByte('\n')
 	}
 
-	line("tickTime", cfg.TickTime)
-	line("initLimit", cfg.InitLimit)
-	line("syncLimit", cfg.SyncLimit)
+	number("tickTime", int64(cfg.TickTime))
+	number("initLimit", int64(cfg.InitLimit))
+	number("syncLimit", int64(cfg.SyncLimit))
 	line("dataDir", "/data")
 	if c.Spec.Storage.TransactionLog != nil {
 		line("dataLogDir", "/datalog")
 	}
-	line("clientPort", v1alpha1.DefaultClientPort)
+	number("clientPort", int64(v1alpha1.DefaultClientPort))
 	if c.Spec.ClientTLS != nil {
 		// ZooKeeper 3.8+ requires a client address in incremental reconfig
 		// entries. Keep that plaintext listener on loopback, never in a Service.
 		line("clientPortAddress", loopbackClientHost)
-		line("secureClientPort", v1alpha1.SecureClientPort)
+		number("secureClientPort", int64(v1alpha1.SecureClientPort))
 		line("serverCnxnFactory", "org.apache.zookeeper.server.NettyServerCnxnFactory")
-		line("client.portUnification", false)
+		line("client.portUnification", "false")
 		line("ssl.clientAuth", "none")
 		line("ssl.keyStore.location", clientTLSRuntimeDir+"/server.pem")
 		line("ssl.keyStore.type", "PEM")
 	}
-	line("maxClientCnxns", cfg.MaxClientCnxnsValue())
-	line("globalOutstandingLimit", cfg.GlobalOutstandingLimit)
-	line("snapCount", cfg.SnapCount)
-	line("preAllocSize", cfg.PreAllocSize)
-	line("autopurge.snapRetainCount", cfg.Autopurge.SnapRetainCount)
-	line("autopurge.purgeInterval", purgeInterval)
-	line("admin.enableServer", cfg.AdminServer.IsEnabled())
-	line("admin.serverPort", cfg.AdminServer.Port)
+	number("maxClientCnxns", int64(cfg.MaxClientCnxnsValue()))
+	number("globalOutstandingLimit", int64(cfg.GlobalOutstandingLimit))
+	number("snapCount", cfg.SnapCount)
+	number("preAllocSize", int64(cfg.PreAllocSize))
+	number("autopurge.snapRetainCount", int64(cfg.Autopurge.SnapRetainCount))
+	number("autopurge.purgeInterval", int64(purgeInterval))
+	line("admin.enableServer", strconv.FormatBool(cfg.AdminServer.IsEnabled()))
+	number("admin.serverPort", int64(cfg.AdminServer.Port))
 	if cfg.Metrics.IsEnabled() {
 		line("metricsProvider.className", "org.apache.zookeeper.metrics.prometheus.PrometheusMetricsProvider")
-		line("metricsProvider.httpPort", cfg.Metrics.Port)
-		line("metricsProvider.exportJvmInfo", true)
+		number("metricsProvider.httpPort", int64(cfg.Metrics.Port))
+		line("metricsProvider.exportJvmInfo", "true")
 	}
 	whitelist := cfg.FourLetterWordWhitelist
 	if len(whitelist) == 0 {
@@ -104,26 +116,26 @@ func RenderZooCfg(c *v1alpha1.ZookeeperCluster) (string, error) {
 	}
 	if !cfg.AdminServer.IsEnabled() {
 		// With the AdminServer disabled, health and role detection use 4lw.
-		if !contains(whitelist, "ruok") || !contains(whitelist, "srvr") {
+		if !slices.Contains(whitelist, "ruok") || !slices.Contains(whitelist, "srvr") {
 			return "", fmt.Errorf("4lw.commands.whitelist must contain ruok and srvr when adminServer.enabled is false")
 		}
 	}
 	line("4lw.commands.whitelist", strings.Join(whitelist, ","))
 	line("dynamicConfigFile", "/data/zoo.cfg.dynamic")
-	line("reconfigEnabled", true)
-	line("standaloneEnabled", false)
+	line("reconfigEnabled", "true")
+	line("standaloneEnabled", "false")
 	if c.Spec.ClientAuth != nil {
 		line("authProvider.1", "org.apache.zookeeper.server.auth.SASLAuthenticationProvider")
-		line("sessionRequireClientSASLAuth", true)
+		line("sessionRequireClientSASLAuth", "true")
 		// ZooKeeper 3.9+ defaults to FIPS compatibility mode, which disables DIGEST-MD5.
-		line("fips-mode", false)
+		line("fips-mode", "false")
 	}
 
 	keys := make([]string, 0, len(cfg.Extra))
 	for key := range cfg.Extra {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	slices.Sort(keys)
 	for _, key := range keys {
 		if !validExtraKey(key) || strings.ContainsAny(cfg.Extra[key], "\r\n\\") {
 			return "", fmt.Errorf("config.extra key %q or its value contains unsupported properties syntax", key)
@@ -249,8 +261,21 @@ func RenderLogback(level, format string) string {
 // written when the PVC does not already contain a dynamic config; after that ZooKeeper
 // owns the file.
 func RenderDynamicSeed(members []ensemble.Member) string {
-	sorted := append([]ensemble.Member(nil), members...)
-	sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+	return renderSortedSeed(sortedMembers(members))
+}
+
+// sortedMembers borrows ordered input for read-only use.
+func sortedMembers(members []ensemble.Member) []ensemble.Member {
+	byID := func(a, b ensemble.Member) int { return cmp.Compare(a.ID, b.ID) }
+	if slices.IsSortedFunc(members, byID) {
+		return members
+	}
+	sorted := slices.Clone(members)
+	slices.SortFunc(sorted, byID)
+	return sorted
+}
+
+func renderSortedSeed(sorted []ensemble.Member) string {
 	var b strings.Builder
 	for _, member := range sorted {
 		b.WriteString(member.ServerLine())
@@ -263,7 +288,7 @@ func RenderDynamicSeed(members []ensemble.Member) string {
 // is intentionally excluded: scaling changes the seed but must not roll the ensemble.
 func ConfigHash(zooCfg, logback string) string {
 	sum := sha256.Sum256([]byte(zooCfg + "\x00" + logback))
-	return hex.EncodeToString(sum[:])[:16]
+	return hex.EncodeToString(sum[:8])
 }
 
 // RenderPodNameFQDN returns the stable per-pod DNS name.
@@ -304,15 +329,6 @@ func SeedFromConfig(cfg *ensemble.Config) []ensemble.Member {
 		return nil
 	}
 	return append([]ensemble.Member(nil), cfg.Members...)
-}
-
-func contains(values []string, want string) bool {
-	for _, value := range values {
-		if value == want {
-			return true
-		}
-	}
-	return false
 }
 
 // FormatProgress renders "done/total".
