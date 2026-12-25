@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
+	controlleroptions "sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -74,8 +75,8 @@ type ClusterReconciler struct {
 	Recorder      record.EventRecorder
 	ClusterDomain string
 
-	// NewEnsembleClient is injectable for tests.
-	NewEnsembleClient func(ctx context.Context, endpoints []string, superUser string, adminPort int32) (ensemble.Client, error)
+	MaxConcurrentReconciles int
+	newEnsembleClient       func(context.Context, []string, operatorCredential, bool, int32, *tls.Config) (ensemble.Client, error)
 }
 
 // +kubebuilder:rbac:groups=zookeeper.operator.io,resources=zookeeperclusters,verbs=get;list;watch;update;patch
@@ -106,7 +107,7 @@ func (r *ClusterReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if added, err := r.ensureFinalizer(ctx, &zk); err != nil {
 		return ctrl.Result{}, err
 	} else if added {
-		return ctrl.Result{Requeue: true}, nil
+		return ctrl.Result{RequeueAfter: requeueFast}, nil
 	}
 
 	if zk.Spec.Operation.Paused {
@@ -159,8 +160,6 @@ type plannedAction struct {
 }
 
 func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (ctrl.Result, error) {
-	logger := log.FromContext(ctx)
-
 	credential, err := r.ensureSuperUser(ctx, zk)
 	if err != nil {
 		return r.fail(ctx, zk, &observed{}, err)
@@ -174,6 +173,9 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		defer obs.client.Close()
 	}
 
+	if obs.config != nil {
+		syncedVoters.Observe(float64(readyVoting(obs)))
+	}
 	plan := r.plan(zk, obs)
 	if !zk.Spec.Operation.Stopped &&
 		(obs.sts == nil || statefulReplicas(obs.sts) == 0 || zk.Status.RecoveryReplicas != 0) {
@@ -215,6 +217,10 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		})
 	}
 
+	return r.prepareResources(ctx, zk, obs, plan, deferredMembership, credential)
+}
+
+func (r *ClusterReconciler) prepareResources(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, plan plannedAction, deferredMembership bool, credential operatorCredential) (ctrl.Result, error) {
 	seed, err := r.seed(zk, obs)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -276,6 +282,10 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	if res.StatefulSet != nil && res.StatefulSet.Spec.Template.Annotations != nil {
 		publishedRevision = res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation]
 	}
+	return r.applyPlan(ctx, zk, obs, plan, deferredMembership, res, floor, publishedRevision)
+}
+
+func (r *ClusterReconciler) applyPlan(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, plan plannedAction, deferredMembership bool, res *build.Resources, floor int32, publishedRevision string) (ctrl.Result, error) {
 	membershipGateDeferred := false
 	if obs.sts != nil && statefulReplicas(obs.sts) > 0 && plan.stsReplicas > 0 &&
 		(plan.kind == actionResize || plan.kind == actionShrink || plan.kind == actionAddMember || plan.kind == actionRemoveMember) {
@@ -350,6 +360,12 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		plan.kind = actionRollout
 	}
 
+	return r.executePlan(ctx, zk, obs, plan, deferredMembership, res)
+}
+
+func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, plan plannedAction, deferredMembership bool, res *build.Resources) (ctrl.Result, error) {
+	logger := log.FromContext(ctx)
+	planCount.WithLabelValues(string(plan.kind)).Inc()
 	op := currentOperation(zk)
 	result := ctrl.Result{}
 
@@ -892,13 +908,13 @@ func (r *ClusterReconciler) observeExternalClient(ctx context.Context, zk *v1alp
 }
 
 func (r *ClusterReconciler) dial(ctx context.Context, endpoints []string, credential operatorCredential, sasl bool, adminPort int32, tlsConfig *tls.Config) (ensemble.Client, error) {
+	if r.newEnsembleClient != nil {
+		return r.newEnsembleClient(ctx, endpoints, credential, sasl, adminPort, tlsConfig)
+	}
 	if sasl {
 		return ensemble.DialSASL(ctx, endpoints, credential.username, credential.password, adminPort, tlsConfig)
 	}
 	auth := ensemble.SuperUserAuth(credential.username, credential.password)
-	if r.NewEnsembleClient != nil {
-		return r.NewEnsembleClient(ctx, endpoints, auth, adminPort)
-	}
 	return ensemble.Dial(ctx, endpoints, auth, adminPort, tlsConfig)
 }
 
@@ -1042,6 +1058,10 @@ func retryableEnsembleError(err error) bool {
 // SetupWithManager registers the controller and its watches.
 func (r *ClusterReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
+		WithOptions(controlleroptions.Options{
+			MaxConcurrentReconciles: r.MaxConcurrentReconciles,
+			ReconciliationTimeout:   90 * time.Second,
+		}).
 		For(&v1alpha1.ZookeeperCluster{}).
 		Owns(&appsv1.StatefulSet{}).
 		Owns(&corev1.Service{}).

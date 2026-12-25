@@ -126,14 +126,6 @@ func TestValidateCreateRejectsLongAndDottedNames(t *testing.T) {
 	}
 }
 
-func TestValidateCreateRejectsUnimplementedMetrics(t *testing.T) {
-	zk := validCluster()
-	zk.Spec.Observability.Metrics.ServiceMonitor = true
-	if errs := validateSpec(&zk.Spec); len(errs) == 0 {
-		t.Fatal("expected ServiceMonitor to be rejected")
-	}
-}
-
 func TestValidateCreateRejectsPausedAndStopped(t *testing.T) {
 	zk := validCluster()
 	zk.Spec.Operation = zkv1.OperationSpec{Paused: true, Stopped: true}

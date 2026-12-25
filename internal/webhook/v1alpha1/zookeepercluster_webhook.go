@@ -171,10 +171,6 @@ func validateSpec(spec *zkv1.ZookeeperClusterSpec) field.ErrorList {
 		// Do not echo the option value: it may contain a superuser digest.
 		errs = append(errs, field.Forbidden(field.NewPath("spec", "jvm", "extraOptions"), err.Error()))
 	}
-	if spec.Observability.Metrics.ServiceMonitor || spec.Observability.Metrics.PrometheusRule {
-		errs = append(errs, field.Invalid(field.NewPath("spec", "observability", "metrics"),
-			spec.Observability.Metrics, "ServiceMonitor and PrometheusRule are not implemented"))
-	}
 	if spec.Operation.Paused && spec.Operation.Stopped {
 		errs = append(errs, field.Invalid(field.NewPath("spec", "operation"), spec.Operation,
 			"paused and stopped cannot both be enabled"))

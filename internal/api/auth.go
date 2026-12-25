@@ -10,8 +10,6 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/gin-gonic/gin"
 )
 
 type credentials struct{ username, password string }
@@ -56,18 +54,18 @@ func matches(got, want string) int {
 	return subtle.ConstantTimeCompare(a[:], b[:])
 }
 
-func basicAuth(load func() (credentials, error)) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		expected, err := load()
-		if err != nil || !validField(expected.username) || strings.Contains(expected.username, ":") || !validField(expected.password) {
-			fail(c, http.StatusServiceUnavailable, "authentication unavailable")
-			return
-		}
-		user, pass, ok := c.Request.BasicAuth()
-		match := matches(user, expected.username) & matches(pass, expected.password)
-		if !ok || len(c.Request.Header.Values("Authorization")) != 1 || match != 1 {
-			c.Header("WWW-Authenticate", `Basic realm="zookeeper-operator", charset="UTF-8"`)
-			fail(c, http.StatusUnauthorized, "invalid or missing basic authentication")
-		}
+func basicAuth(w http.ResponseWriter, r *http.Request, load func() (credentials, error)) bool {
+	expected, err := load()
+	if err != nil || !validField(expected.username) || strings.Contains(expected.username, ":") || !validField(expected.password) {
+		fail(w, http.StatusServiceUnavailable, "authentication unavailable")
+		return false
 	}
+	user, pass, ok := r.BasicAuth()
+	match := matches(user, expected.username) & matches(pass, expected.password)
+	if !ok || len(r.Header.Values("Authorization")) != 1 || match != 1 {
+		w.Header().Set("WWW-Authenticate", `Basic realm="zookeeper-operator", charset="UTF-8"`)
+		fail(w, http.StatusUnauthorized, "invalid or missing basic authentication")
+		return false
+	}
+	return true
 }

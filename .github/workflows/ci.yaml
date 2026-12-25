@@ -22,6 +22,9 @@ jobs:
         with:
           version: v3.19.0
       - run: make fmt vet test generate manifests test-helm
+      - run: go test -race ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
       - name: Exercise the controller against a Kubernetes 1.34.1 API server
         run: make test-envtest
       - run: |
@@ -33,10 +36,21 @@ jobs:
           fi
 
   kind:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - kubernetes: v1.34.3
+            zookeeper: "3.8.4"
+          - kubernetes: v1.35.0
+            zookeeper: "3.9.7"
+    env:
+      KIND_NODE_IMAGE: kindest/node:${{ matrix.kubernetes }}
+      ZK_TAG: ${{ matrix.zookeeper }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     concurrency:
-      group: ${{ github.workflow }}-kind-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+      group: ${{ github.workflow }}-kind-${{ matrix.kubernetes }}-${{ matrix.zookeeper }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -47,7 +61,7 @@ jobs:
         run: |
           go install sigs.k8s.io/kind@v0.31.0
           mkdir -p "$HOME/.local/bin"
-          curl -fsSLo "$HOME/.local/bin/kubectl" https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+          curl -fsSLo "$HOME/.local/bin/kubectl" https://dl.k8s.io/release/${{ matrix.kubernetes }}/bin/linux/amd64/kubectl
           chmod +x "$HOME/.local/bin/kubectl"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

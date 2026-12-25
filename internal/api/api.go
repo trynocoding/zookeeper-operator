@@ -4,13 +4,14 @@ package api
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"net/http"
+	urlpath "path"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -32,46 +33,48 @@ type server struct {
 }
 
 func newRouter(reader client.Reader, namespace string, load func() (credentials, error)) http.Handler {
-	gin.SetMode(gin.ReleaseMode)
-	router := gin.New()
-	router.RedirectTrailingSlash = false
-	router.HandleMethodNotAllowed = true
-	_ = router.SetTrustedProxies(nil)
-	router.Use(protect(rate.NewLimiter(20, 40)), basicAuth(load))
-	router.NoRoute(func(c *gin.Context) { fail(c, http.StatusNotFound, "resource not found") })
-	router.NoMethod(func(c *gin.Context) { fail(c, http.StatusMethodNotAllowed, "method not allowed") })
 	s := server{reader, namespace}
-	router.GET(prefix+"namespaces/:namespace/zookeeperclusters/:name/configs", s.configs)
-	return router
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "resource not found") })
+	mux.HandleFunc(prefix+"namespaces/{namespace}/zookeeperclusters/{name}/configs", s.configs)
+	return protect(rate.NewLimiter(20, 40), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !basicAuth(w, r, load) {
+			return
+		}
+		// Reject non-canonical paths before ServeMux can redirect them.
+		if urlpath.Clean(r.URL.Path) != r.URL.Path {
+			fail(w, 404, "resource not found")
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 }
 
 // One budget per replica, independent of untrusted forwarded client headers.
-func protect(limiter *rate.Limiter) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
+func protect(limiter *rate.Limiter, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		if !limiter.Allow() {
-			c.Header("Retry-After", "1")
-			fail(c, http.StatusTooManyRequests, "retry later")
+			w.Header().Set("Retry-After", "1")
+			fail(w, http.StatusTooManyRequests, "retry later")
 			return
 		}
 		defer func() {
 			if recover() != nil {
-				log.FromContext(c.Request.Context()).Error(nil, "Console API handler panic", "route", c.FullPath())
-				if !c.Writer.Written() {
-					fail(c, http.StatusInternalServerError, "request failed")
-				}
-				c.Abort()
+				log.FromContext(r.Context()).Error(nil, "Console API handler panic")
+				fail(w, http.StatusInternalServerError, "request failed")
 			}
 		}()
-		c.Next()
-	}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // RFC 9457 uses about:blank as the default problem type.
-func fail(c *gin.Context, status int, detail string) {
-	c.Header("Content-Type", "application/problem+json")
-	c.AbortWithStatusJSON(status, gin.H{"title": http.StatusText(status), "status": status, "detail": detail})
+func fail(w http.ResponseWriter, status int, detail string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"title": http.StatusText(status), "status": status, "detail": detail})
 }
 
 type instance struct {
@@ -93,36 +96,42 @@ type response struct {
 	Configs   map[string]files `json:"configs"`
 }
 
-func (s server) configs(c *gin.Context) {
-	key := client.ObjectKey{Namespace: c.Param("namespace"), Name: c.Param("name")}
+func (s server) configs(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		fail(w, 405, "method not allowed")
+		return
+	}
+	key := client.ObjectKey{Namespace: r.PathValue("namespace"), Name: r.PathValue("name")}
 	zk := &v1alpha1.ZookeeperCluster{Name: key.Name, Namespace: key.Namespace}
 	if len(validation.IsDNS1123Label(key.Namespace)) != 0 ||
 		len(validation.IsDNS1123Subdomain(key.Name)) != 0 ||
 		build.ValidateGeneratedNames(zk) != nil {
-		fail(c, 400, "invalid namespace or cluster name")
+		fail(w, 400, "invalid namespace or cluster name")
 		return
 	}
 	if key.Namespace != s.namespace {
-		fail(c, 403, "namespace outside operator scope")
+		fail(w, 403, "namespace outside operator scope")
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	err := s.reader.Get(ctx, key, zk)
 	if apierrors.IsNotFound(err) {
-		fail(c, 404, "ZookeeperCluster not found")
+		fail(w, 404, "ZookeeperCluster not found")
 		return
 	}
 	if err == nil {
 		result, readErr := s.snapshot(ctx, zk)
 		if readErr == nil {
-			c.JSON(200, result)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(result)
 			return
 		}
 		err = readErr
 	}
 	log.FromContext(ctx).Error(err, "Console API read failed", "cluster", key)
-	fail(c, 503, "could not read instance configurations")
+	fail(w, 503, "could not read instance configurations")
 }
 
 func (s server) snapshot(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (response, error) {

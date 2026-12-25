@@ -310,25 +310,8 @@ type LoggingSpec struct {
 	Format string `json:"format,omitempty"`
 }
 
-// MetricsObservabilitySpec controls metrics integrations. The admission webhook
-// rejects unimplemented integrations.
-type MetricsObservabilitySpec struct {
-	// ServiceMonitor creates a Prometheus Operator ServiceMonitor when the CRD is installed.
-	// Reserved for the observability milestone; currently defaults to false.
-	// +kubebuilder:default=false
-	ServiceMonitor bool `json:"serviceMonitor,omitempty"`
-
-	// PrometheusRule creates a PrometheusRule with ZooKeeper alerts when the CRD is installed.
-	// +kubebuilder:default=false
-	PrometheusRule bool `json:"prometheusRule,omitempty"`
-}
-
-// ObservabilitySpec controls metrics and logging.
+// ObservabilitySpec controls logging.
 type ObservabilitySpec struct {
-	// Metrics controls metrics integrations.
-	// +kubebuilder:default={}
-	Metrics MetricsObservabilitySpec `json:"metrics,omitempty"`
-
 	// Logging controls the ZooKeeper process log.
 	// +kubebuilder:default={}
 	Logging LoggingSpec `json:"logging,omitempty"`
@@ -488,7 +471,7 @@ type ZookeeperClusterSpec struct {
 	// +kubebuilder:default={}
 	PodMetadata PodMetadata `json:"podMetadata,omitempty"`
 
-	// Observability controls metrics and logging.
+	// Observability controls logging.
 	// +kubebuilder:default={}
 	Observability ObservabilitySpec `json:"observability,omitempty"`
 

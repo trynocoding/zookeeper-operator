@@ -35,6 +35,7 @@ func main() {
 		probeAddr            string
 		enableLeaderElection bool
 		watchNamespace       string
+		maxConcurrent        int
 		clusterDomain        string
 		webhookCertDir       string
 		webhookPort          int
@@ -50,7 +51,12 @@ func main() {
 	flag.IntVar(&webhookPort, "webhook-port", 9443, "Port the validating webhook server listens on.")
 	opts := zap.Options{Development: false}
 	opts.BindFlags(flag.CommandLine)
+	flag.IntVar(&maxConcurrent, "max-concurrent-reconciles", 2, "Maximum number of clusters reconciled concurrently.")
 	flag.Parse()
+	if maxConcurrent < 1 {
+		flag.Usage()
+		os.Exit(2)
+	}
 
 	registerWebhookCertificateMetrics(webhookCertDir)
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
@@ -78,11 +84,12 @@ func main() {
 	}
 
 	reconciler := &controller.ClusterReconciler{
-		Client:        mgr.GetClient(),
-		APIReader:     mgr.GetAPIReader(),
-		Scheme:        mgr.GetScheme(),
-		Recorder:      mgr.GetEventRecorderFor("zookeeper-operator"),
-		ClusterDomain: clusterDomain,
+		Client:                  mgr.GetClient(),
+		APIReader:               mgr.GetAPIReader(),
+		Scheme:                  mgr.GetScheme(),
+		Recorder:                mgr.GetEventRecorderFor("zookeeper-operator"),
+		ClusterDomain:           clusterDomain,
+		MaxConcurrentReconciles: maxConcurrent,
 	}
 	if err := reconciler.SetupWithManager(mgr); err != nil {
 		logger.Error(err, "unable to create controller")

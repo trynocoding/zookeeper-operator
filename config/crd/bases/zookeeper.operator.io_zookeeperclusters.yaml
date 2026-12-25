@@ -334,7 +334,7 @@ spec:
                 type: object
               observability:
                 default: {}
-                description: Observability controls metrics and logging.
+                description: Observability controls logging.
                 properties:
                   logging:
                     default: {}
@@ -358,22 +358,6 @@ spec:
                         - WARN
                         - ERROR
                         type: string
-                    type: object
-                  metrics:
-                    default: {}
-                    description: Metrics controls metrics integrations.
-                    properties:
-                      prometheusRule:
-                        default: false
-                        description: PrometheusRule creates a PrometheusRule with
-                          ZooKeeper alerts when the CRD is installed.
-                        type: boolean
-                      serviceMonitor:
-                        default: false
-                        description: |-
-                          ServiceMonitor creates a Prometheus Operator ServiceMonitor when the CRD is installed.
-                          Reserved for the observability milestone; currently defaults to false.
-                        type: boolean
                     type: object
                 type: object
               operation:

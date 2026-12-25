@@ -477,15 +477,6 @@ func majorityTag(pods []corev1.Pod) string {
 	return best
 }
 
-func conditionTrue(conditions []metav1.Condition, conditionType string) bool {
-	for i := range conditions {
-		if conditions[i].Type == conditionType {
-			return conditions[i].Status == metav1.ConditionTrue
-		}
-	}
-	return false
-}
-
 func (r *ClusterReconciler) fail(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, err error) (ctrl.Result, error) {
 	return r.failWithStatus(ctx, zk, obs, nil, currentOperation(zk), err)
 }

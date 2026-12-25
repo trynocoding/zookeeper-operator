@@ -20,7 +20,7 @@ kubectl create --dry-run=server -f config/samples/zk_v1alpha1_zookeepercluster.y
 
 ## Kustomize 开发部署
 
-准备 Go 1.27.4 或更高版本、Docker、kubectl 和独立测试集群。Makefile 读取 [go.mod](../go.mod) 选择精确工具链。先确认 kubectl 上下文。
+准备 Go 1.27.5 或更高版本、Docker、kubectl 和独立测试集群。Makefile 读取 [go.mod](../go.mod) 选择精确工具链。先确认 kubectl 上下文。
 
 ```bash
 make build
@@ -38,11 +38,14 @@ kubectl -n default get zk -w
 
 ## 对照 CI 选择测试
 
-[CI 工作流](../.github/workflows/ci.yaml) 分三个作业。修改 API 类型或标记后检查生成的 Go、CRD、RBAC、Webhook 及 Chart 副本，一并提交。CI 在干净检出上要求生成后工作区无变化。
+[CI 工作流](../.github/workflows/ci.yaml) 在 kind 上分别用 Kubernetes 1.34.3 搭配 ZooKeeper 3.8.4、Kubernetes 1.35.0 搭配 ZooKeeper 3.9.7 跑完整样例。修改 API 类型或标记后检查生成的 Go、CRD、RBAC、Webhook 及 Chart 副本，一并提交。CI 在干净检出上要求生成后工作区无变化。
 
 ```bash
 make fmt vet test generate manifests test-helm
 make test-envtest
+go test -race ./...
+go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 git status --short
 make test-e2e
 make test-e2e-helm
@@ -55,7 +58,7 @@ make test-e2e-helm
 ```bash
 E2E_LABEL_FILTER=client-auth make test-e2e
 E2E_LABEL_FILTER='graceful || shrink-recovery' make test-e2e
-ZK_TAG=3.8.4 make test-e2e
+KIND_NODE_IMAGE=kindest/node:v1.34.3 ZK_TAG=3.8.4 make test-e2e
 go test ./internal/controller -run TestPlan
 go test -race ./...
 KUBEBUILDER_ASSETS=/path/to/envtest/bin make test-envtest

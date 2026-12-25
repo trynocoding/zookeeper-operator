@@ -113,7 +113,7 @@ func (o Options) getSecret(ctx context.Context, cli kubernetes.Interface, name s
 		return nil, err
 	}
 	if err := o.owner(s.Annotations); err != nil {
-		return nil, fmt.Errorf("Secret %s/%s: %w", o.Namespace, name, err)
+		return nil, fmt.Errorf("secret %s/%s: %w", o.Namespace, name, err)
 	}
 	return s, nil
 }

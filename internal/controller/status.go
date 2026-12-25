@@ -253,7 +253,8 @@ func (r *ClusterReconciler) conditions(
 	recoveryPending := !stopped && zk.Status.RecoveryReplicas != 0 && !recoverySatisfied(zk, obs)
 	availableNow := available(obs, zk) && !stopped && !recoveryPending
 	previouslyAvailable := meta.IsStatusConditionTrue(zk.Status.Conditions, ConditionAvailable)
-	configReady := configurationReady(zk, obs, res)
+	membershipReady := obs.config != nil && len(obs.config.Members) == int(zk.Spec.Replicas) && r.expectedMembership(zk, obs)
+	configReady := (stopped && len(obs.pods) == 0) || (membershipReady && podsAtRevision(zk, obs, res))
 	opActive := operationActive(op)
 
 	availableMessage := fmt.Sprintf("%d ready members (%d required), leader %q",
@@ -336,7 +337,11 @@ func (r *ClusterReconciler) conditions(
 
 	configReason := "PodsAtRevision"
 	configMessage := "all pods use the current configuration"
-	if !configReady {
+	if !stopped && obs.config == nil {
+		configReason, configMessage = "MembershipUnknown", "waiting for a trustworthy ensemble configuration"
+	} else if !stopped && !membershipReady {
+		configReason, configMessage = "MembershipMismatch", "committed membership does not match the desired participants and addresses"
+	} else if !configReady {
 		configReason = "RolloutPending"
 		configMessage = "waiting for pods to use the current configuration"
 	}
@@ -351,10 +356,7 @@ func (r *ClusterReconciler) conditions(
 	return conditions
 }
 
-func configurationReady(zk *v1alpha1.ZookeeperCluster, obs *observed, res *build.Resources) bool {
-	if zk.Spec.Operation.Stopped && len(obs.pods) == 0 {
-		return true
-	}
+func podsAtRevision(zk *v1alpha1.ZookeeperCluster, obs *observed, res *build.Resources) bool {
 	if res == nil || len(obs.pods) != int(zk.Spec.Replicas) || readyVoting(obs) != int(zk.Spec.Replicas) {
 		return false
 	}

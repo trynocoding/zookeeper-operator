@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"golang.org/x/time/rate"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -177,10 +176,46 @@ func TestMethodAndRateLimit(t *testing.T) {
 	if w.Code != 405 || w.Header().Get("Allow") != "GET" {
 		t.Fatal(w)
 	}
-	router := gin.New()
-	router.Use(protect(rate.NewLimiter(0, 0)))
+	router := protect(rate.NewLimiter(0, 0), http.NotFoundHandler())
 	w = request(t, router, path, "", "")
 	if w.Code != 429 || w.Header().Get("Retry-After") == "" {
 		t.Fatal(w)
+	}
+}
+
+func TestConsoleHTTPSRouting(t *testing.T) {
+	srv := httptest.NewTLSServer(handler(t, &v1alpha1.ZookeeperCluster{Namespace: "default", Name: "zk"}))
+	defer srv.Close()
+	client := srv.Client()
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	for _, tc := range []struct {
+		method, route string
+		auth          bool
+		code          int
+	}{
+		{"GET", path, true, 200},
+		{"GET", path + "/", false, 401},
+		{"GET", path + "/", true, 404},
+		{"GET", "/unknown", true, 404},
+		{"GET", "//api/v1", true, 404},
+		{"HEAD", path, true, 405},
+		{"POST", path, false, 401},
+		{"POST", path, true, 405},
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), tc.method, srv.URL+tc.route, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.auth {
+			req.SetBasicAuth("console", "pw")
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode != tc.code || res.Header.Get("Cache-Control") != "no-store" || tc.code >= 400 && res.Header.Get("Content-Type") != "application/problem+json" {
+			t.Fatalf("%s %s: got %d %v", tc.method, tc.route, res.StatusCode, res.Header)
+		}
 	}
 }

@@ -31,8 +31,9 @@ func readyPod(name string, configHash string) corev1.Pod {
 }
 
 func healthyObserved() *observed {
+	zk := testZk(3)
 	cfg := &ensemble.Config{Version: 1, Members: []ensemble.Member{
-		{ID: 1, Host: "zk-0"}, {ID: 2, Host: "zk-1"}, {ID: 3, Host: "zk-2"},
+		member(1, zk, "cluster.local"), member(2, zk, "cluster.local"), member(3, zk, "cluster.local"),
 	}}
 	return &observed{
 		sts:    &appsv1.StatefulSet{Status: appsv1.StatefulSetStatus{Replicas: 3}, Spec: appsv1.StatefulSetSpec{Replicas: new(int32(3))}},
@@ -169,5 +170,16 @@ func TestComputeStatusOperation(t *testing.T) {
 	}
 	if status.Operation.Type != v1alpha1.OperationTypeUpgrade || status.Operation.Phase != v1alpha1.OperationPhaseRolling {
 		t.Fatalf("operation not preserved: %+v", status.Operation)
+	}
+}
+
+func TestAvailableWithUnexpectedMembership(t *testing.T) {
+	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
+	obs := healthyObserved()
+	obs.config.Members[1].Host = "other.example"
+	status := r.computeStatus(testZk(3), obs, &build.Resources{ConfigHash: "h"}, v1alpha1.OperationStatus{})
+	c := meta.FindStatusCondition(status.Conditions, ConditionConfigurationReady)
+	if !meta.IsStatusConditionTrue(status.Conditions, ConditionAvailable) || c == nil || c.Status != "False" || c.Reason != "MembershipMismatch" {
+		t.Fatal(status.Conditions)
 	}
 }

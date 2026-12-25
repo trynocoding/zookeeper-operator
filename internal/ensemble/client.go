@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-zookeeper/zk"
@@ -96,9 +97,17 @@ sessionReady:
 	return &ZKClient{conn: conn, http: &http.Client{Timeout: adminTimeout}, adminPort: adminPort}, nil
 }
 
-// Client implements Client against a live ZooKeeper ensemble.
+type session interface {
+	Get(string) ([]byte, *zk.Stat, error)
+	Create(string, []byte, int32, []zk.ACL) (string, error)
+	Set(string, []byte, int32) (*zk.Stat, error)
+	IncrementalReconfig([]string, []string, int64) (*zk.Stat, error)
+	Close()
+}
+
+// ZKClient implements Client against a live ZooKeeper ensemble.
 type ZKClient struct {
-	conn      *zk.Conn
+	conn      session
 	http      *http.Client
 	adminPort int32
 }
@@ -220,15 +229,42 @@ func parseMember(key, value string) (Member, error) {
 // Status uses the local Zab phase and leader identity rather than inferring
 // synchronization from a Pod readiness probe or the server role alone.
 func (c *ZKClient) Status(ctx context.Context, pods []PodRef) ([]MemberStatus, error) {
-	statuses := make([]MemberStatus, 0, len(pods))
-	for _, pod := range pods {
-		status := MemberStatus{ID: pod.ID, PodName: pod.Name, PodIP: pod.IP}
-		if pod.IP != "" {
-			if err := c.memberStatus(ctx, pod, &status); err != nil {
-				log.FromContext(ctx).Info("admin probe failed", "pod", pod.Name, "ip", pod.IP, "error", err.Error())
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	statuses := make([]MemberStatus, len(pods))
+	jobs := make(chan int)
+	var workers sync.WaitGroup
+	for range min(8, len(pods)) {
+		workers.Go(func() {
+			for i := range jobs {
+				pod := pods[i]
+				status := &statuses[i]
+				*status = MemberStatus{ID: pod.ID, PodName: pod.Name, PodIP: pod.IP}
+				if pod.IP == "" {
+					continue
+				}
+				start := time.Now()
+				err := c.memberStatus(ctx, pod, status)
+				probeLatency.Observe(time.Since(start).Seconds())
+				if err != nil {
+					probeFailures.Inc()
+					log.FromContext(ctx).Info("admin probe failed", "pod", pod.Name, "ip", pod.IP, "error", err.Error())
+				}
 			}
+		})
+	}
+dispatch:
+	for i := range pods {
+		select {
+		case <-ctx.Done():
+			break dispatch
+		case jobs <- i:
 		}
-		statuses = append(statuses, status)
+	}
+	close(jobs)
+	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return statuses, nil
 }
@@ -302,14 +338,19 @@ func (c *ZKClient) fourLetterMode(ctx context.Context, ip string) (string, int64
 		return "", 0, err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(adminTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return "", 0, err
+	}
 	if _, err := conn.Write([]byte("srvr\n")); err != nil {
 		return "", 0, err
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetReadDeadline(deadline)
-	} else {
-		_ = conn.SetReadDeadline(time.Now().Add(adminTimeout))
-	}
+
 	body, err := io.ReadAll(io.LimitReader(conn, 1<<20))
 	if err != nil {
 		return "", 0, err
@@ -348,6 +389,9 @@ func (c *ZKClient) RemoveMember(ctx context.Context, id int32, version int64) er
 
 // ConfirmConfig requires an actual quorum write before a removed process can be stopped.
 func (c *ZKClient) ConfirmConfig(ctx context.Context, version int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	const checkpoint = "/.zookeeper-operator-membership"
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
@@ -379,6 +423,9 @@ func (c *ZKClient) ConfirmConfig(ctx context.Context, version int64) error {
 }
 
 func (c *ZKClient) reconfig(ctx context.Context, joining, leaving []string, version int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
 	type result struct{ err error }

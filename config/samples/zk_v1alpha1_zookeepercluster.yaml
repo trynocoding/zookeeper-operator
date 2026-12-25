@@ -33,6 +33,3 @@ spec:
           matchLabels:
             app.kubernetes.io/name: zookeeper
             app.kubernetes.io/instance: zk
-  observability:
-    metrics:
-      serviceMonitor: false

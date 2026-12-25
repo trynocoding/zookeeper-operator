@@ -82,7 +82,7 @@ kubectl -n default get pods -l app.kubernetes.io/instance=zk -o json |
 
 init 容器把 ConfigMap 中的静态配置复制到 `/data/conf`。ZooKeeper 在数据卷上维护动态成员文件和 `dynamicConfigFile` 指针。使用持久卷时，Pod 重建后仍可读取原配置。
 
-`autopurge.purgeInterval` 以整小时为单位，`0` 关闭。AdminServer 默认 8080，Prometheus 默认 7000，启用时避免与客户端、仲裁 2888、选举 3888 等端口冲突。内置 metrics 可供抓取，`serviceMonitor` 和 `prometheusRule` 暂未实现，设为 true 会被拒绝。
+`autopurge.purgeInterval` 以整小时为单位，`0` 关闭。AdminServer 默认 8080，Prometheus 默认 7000，启用时避免与客户端、仲裁 2888、选举 3888 等端口冲突。可通过 `spec.config.metrics` 配置 ZooKeeper 内置的 Prometheus 指标端点。
 
 修改前对照[调优示例](../config/samples/zk_config_tuning.yaml)和[准入校验](../internal/webhook/v1alpha1/zookeepercluster_webhook.go)。监听、认证、TLS、动态成员和超级用户相关参数由 Operator 管理。每个 JVM 选项只能包含一个参数。
 

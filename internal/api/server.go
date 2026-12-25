@@ -16,7 +16,7 @@ import (
 // listener and reuse the existing watches instead of issuing live API requests.
 func Setup(mgr manager.Manager, addr, certDir, authDir, namespace string) error {
 	if namespace == "" || authDir == "" {
-		return errors.New("Console API requires --watch-namespace and --api-auth-dir")
+		return errors.New("console API requires --watch-namespace and --api-auth-dir")
 	}
 	watcher, err := certwatcher.New(filepath.Join(certDir, "tls.crt"), filepath.Join(certDir, "tls.key"))
 	if err != nil {

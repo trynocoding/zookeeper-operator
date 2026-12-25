@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"crypto/tls"
 	"slices"
 	"testing"
 
@@ -92,7 +93,7 @@ func testJoinBudget(t *testing.T, base *ClusterReconciler) {
 	must(r.Create(ctx, zk))
 	key := client.ObjectKeyFromObject(zk)
 	obs := planObserved(&r, zk, 1, 1, 1)
-	r.NewEnsembleClient = func(context.Context, []string, string, int32) (ensemble.Client, error) {
+	r.newEnsembleClient = func(context.Context, []string, operatorCredential, bool, int32, *tls.Config) (ensemble.Client, error) {
 		return singleVoter{obs: obs}, nil
 	}
 	reconcile := func() ctrl.Result {
@@ -182,5 +183,23 @@ func testJoinBudget(t *testing.T, base *ClusterReconciler) {
 	})
 	if !apierrors.IsTooManyRequests(err) {
 		t.Fatalf("expected the only voter to be protected, got %v", err)
+	}
+}
+
+func TestDialPassesAuthenticationAndTLS(t *testing.T) {
+	want := operatorCredential{username: "operator", password: "test"}
+	config := &tls.Config{ServerName: "zk.example"}
+	for _, sasl := range []bool{false, true} {
+		called := false
+		r := ClusterReconciler{newEnsembleClient: func(_ context.Context, endpoints []string, got operatorCredential, enabled bool, port int32, transport *tls.Config) (ensemble.Client, error) {
+			called = true
+			if got != want || enabled != sasl || port != 8080 || transport != config || !slices.Equal(endpoints, []string{"zk:2282"}) {
+				t.Error("connection parameters changed")
+			}
+			return nil, nil
+		}}
+		if _, err := r.dial(t.Context(), []string{"zk:2282"}, want, sasl, 8080, config); err != nil || !called {
+			t.Fatal(err)
+		}
 	}
 }

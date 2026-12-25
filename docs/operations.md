@@ -24,6 +24,8 @@ kubectl -n default describe zk zk
 | `Degraded=True` | 区分操作失败与已形成的多数派丢失。检查事件、凭据和运行中的成员，避免继续驱逐。 |
 | `TopologyReady=False` | 对照 Pod 的 NODE 列、调度事件和节点标签。即使为 True，也只证明节点分散，不证明跨区。 |
 
+当 `ConfigurationReady=False` 时，`MembershipUnknown` 表示尚未读取可信的成员配置，`MembershipMismatch` 表示成员数量、ID、角色、地址或端口与目标不符。成员符合预期后，继续检查投票成员就绪状态和 Pod 配置版本。
+
 `currentVersion` 根据 Pod 镜像标签统计，缺少样本时可回退到目标标签。它不能证明每个进程的实际版本。停机后没有 Pod 时 `ConfigurationReady` 也可以为 True。最终请通过业务访问路径读写验证。
 
 ## 扩缩容与升级
@@ -107,3 +109,16 @@ spec:
 Webhook 采用 `failurePolicy: Fail`。受管命名空间内创建或更新超时，先检查 Operator Pod、Webhook Service 和[证书信任链](design/0004-webhook-certificates.md)。其他命名空间可以存在未被本实例调谐的 CR。
 
 若管理 Secret 丢失或内容发生变化，恢复原 `<name>-superuser` 凭据，避免用随机值替换。遇到同名资源冲突，先比对控制者 UID 与当前 CR 的 UID，勿直接删除或改写归属。
+
+## 调谐并发与指标
+
+Manager 参数 `--max-concurrent-reconciles` 默认是 2，控制可同时处理的不同集群数。同一集群仍按队列串行处理。每次调谐的上下文限时 90 秒。每个集群最多同时探测 8 个成员，整批限时 20 秒。整批超时时丢弃部分结果，避免把不完整的投票状态用于成员变更。
+
+Manager 的 `/metrics` 提供以下指标，按 Operator 进程聚合。定位具体集群时结合 CR 状态和事件。
+
+| 指标 | 含义 |
+| --- | --- |
+| `zookeeper_operator_ready_voters` | 成功读取成员配置后，每轮观测到的就绪且同步的投票成员数分布 |
+| `zookeeper_operator_actions_total{action}` | 资源应用后进入各动作分支的次数，包含等待和无操作 |
+| `zookeeper_operator_member_probe_duration_seconds` | 单个成员的探测耗时分布，包含失败探测 |
+| `zookeeper_operator_member_probe_failures_total` | 成员探测失败次数 |

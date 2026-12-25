@@ -4,7 +4,6 @@
 # 注意：
 #   - 端口不能是 2181、2888、3888，AdminServer 和 metrics 也不能同端口。
 #   - metrics Service 的名称是 <name>-metrics，端口跟着 config.metrics.port 走。
-#   - ServiceMonitor 和 PrometheusRule 还没有实现，打开会被 webhook 拒绝。
 #   - logging.format=json 是 logback pattern 的近似，不做字段转义；消息里出现引号
 #     或换行时可能不是合法 JSON。
 apiVersion: zookeeper.operator.io/v1alpha1
