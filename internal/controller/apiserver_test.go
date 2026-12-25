@@ -67,6 +67,8 @@ func TestAPIServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &ClusterReconciler{Client: kube, Scheme: scheme, ClusterDomain: "cluster.local"}
+	t.Run("protect joining pod before scaling", func(t *testing.T) { testJoinBudget(t, r) })
+	t.Run("preserve concurrent finalizers", func(t *testing.T) { testConcurrentFinalizers(t, r) })
 	t.Run("retry expansion conflict", func(t *testing.T) { testExpansionConflict(t, r) })
 	t.Run("apply pinned config through resize and recovery", func(t *testing.T) { testApplyPinnedConfig(t, r) })
 	t.Run("block drain below verified quorum", func(t *testing.T) { testNotReadyEviction(t, r) })

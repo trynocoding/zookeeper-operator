@@ -27,6 +27,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -48,6 +49,7 @@ const (
 	requeueFast     = 2 * time.Second
 	requeueNormal   = 10 * time.Second
 	requeueProgress = 5 * time.Second
+	requeueStable   = 30 * time.Second
 
 	superUserNameKey = "username"
 	superUserPassKey = "password"
@@ -124,7 +126,8 @@ func (r *ClusterReconciler) ensureFinalizer(ctx context.Context, zk *v1alpha1.Zo
 	}
 	old := zk.DeepCopy()
 	controllerutil.AddFinalizer(zk, build.Finalizer)
-	if err := r.Patch(ctx, zk, client.MergeFrom(old)); err != nil {
+	// A merge patch replaces the whole finalizer list. Retry on concurrent edits.
+	if err := r.Patch(ctx, zk, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{})); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -224,6 +227,11 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		floorDesired = statefulReplicas(obs.sts)
 	}
 	floor := disruptionFloor(zk, obs, floorDesired)
+	// A joining Pod can become Ready before it votes or we reconcile again.
+	// Reserve its slot in the budget before increasing the StatefulSet target.
+	if plan.kind == actionResize && plan.stsReplicas > statefulReplicas(obs.sts) {
+		floor = max(floor, plan.stsReplicas+obs.unownedPods)
+	}
 	jaasSecret, err := r.ensureServerJAAS(ctx, zk, credential)
 	if err != nil {
 		if obs.sts != nil && statefulReplicas(obs.sts) > 0 {
@@ -269,7 +277,7 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 		publishedRevision = res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation]
 	}
 	membershipGateDeferred := false
-	if obs.sts != nil && statefulReplicas(obs.sts) > 0 && !zk.Spec.Operation.Stopped &&
+	if obs.sts != nil && statefulReplicas(obs.sts) > 0 && plan.stsReplicas > 0 &&
 		(plan.kind == actionResize || plan.kind == actionShrink || plan.kind == actionAddMember || plan.kind == actionRemoveMember) {
 		protected, err := r.membershipDisruptionsBlocked(ctx, zk, res.PodDisruptionBudget)
 		if err != nil {
@@ -497,6 +505,10 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	if obs.storage != nil && obs.storage.Status != metav1.ConditionTrue && result.RequeueAfter == 0 {
 		result.RequeueAfter = requeueNormal
 	}
+	// Leader changes and lost synchronization need not trigger Kubernetes events.
+	if !zk.Spec.Operation.Stopped && result.IsZero() {
+		result.RequeueAfter = wait.Jitter(requeueStable, 1)
+	}
 	if err := r.updateStatus(ctx, zk, obs, res, op); err != nil {
 		return ctrl.Result{}, err
 	}
@@ -670,7 +682,7 @@ func (r *ClusterReconciler) applyOwnedObject(ctx context.Context, zk *v1alpha1.Z
 
 func (r *ClusterReconciler) deleteDiscoveryIfOwned(ctx context.Context, zk *v1alpha1.ZookeeperCluster) error {
 	var cm corev1.ConfigMap
-	err := r.Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.DiscoveryConfigMapName(zk)}, &cm)
+	err := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.DiscoveryConfigMapName(zk)}, &cm)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}

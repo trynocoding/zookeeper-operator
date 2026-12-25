@@ -14,6 +14,8 @@ kubectl -n default describe zk zk
 
 提交修改后，先将条件的 `observedGeneration` 与 `metadata.generation` 对齐。上一代的 True 可能短暂保留。可直接使用[等待函数](../config/samples/README.md#等待当前配置生效)。
 
+集群稳定运行时，即使 Kubernetes 对象没有变化，Operator 也会在 30～60 秒后重新检查 ZooKeeper 成员和同步状态。实际执行时间还受队列和网络延迟影响。暂停调谐或完成停机后不安排这项巡检。若所有 Pod 仍 Ready，但 Operator 无法确认多数派，请同时检查管理端口连通性和业务客户端读写。观测失败也会触发驱逐保护。
+
 | 现象 | 下一步 |
 | --- | --- |
 | `Available=False` | 看 leader 和已提交成员中的同步票数。新集群尚未形成多数派时，`Degraded` 仍可能为 False。停机和等待恢复也会使 Available 为 False。 |

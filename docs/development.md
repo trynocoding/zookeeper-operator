@@ -42,10 +42,13 @@ kubectl -n default get zk -w
 
 ```bash
 make fmt vet test generate manifests test-helm
+make test-envtest
 git status --short
 make test-e2e
 make test-e2e-helm
 ```
+
+未设置 `KUBEBUILDER_ASSETS` 时，`make test` 跳过 `TestAPIServer`。CI 单独执行 `make test-envtest`，首次运行会用 `setup-envtest` 获取 Kubernetes 1.34.1 的测试二进制，获取失败会使任务失败。离线运行时可将 `KUBEBUILDER_ASSETS` 指向已有的二进制目录。envtest 启动独立的 API Server 和 etcd，测试负责模拟 StatefulSet 和 PDB 控制器的状态更新。
 
 普通 Go 测试不会创建 kind 集群。E2E 脚本使用独立 kubeconfig，需要 Linux、Docker、kind、kubectl、OpenSSL 和 curl。默认 kind 节点为 v1.35.0。[示例套件](../hack/test-e2e.sh) 使用三个节点和认证镜像仓库，每份示例对应一个场景。LoadBalancer 测试模拟分配地址，未验证云端流量。[Helm 套件](../hack/test-e2e-helm.sh) 单独检查安装和证书生命周期。
 
@@ -55,7 +58,7 @@ E2E_LABEL_FILTER='graceful || shrink-recovery' make test-e2e
 ZK_TAG=3.8.4 make test-e2e
 go test ./internal/controller -run TestPlan
 go test -race ./...
-KUBEBUILDER_ASSETS=/path/to/envtest/bin go test -count=1 ./internal/controller -run '^TestAPIServer$'
+KUBEBUILDER_ASSETS=/path/to/envtest/bin make test-envtest
 ```
 
 需要重放用例顺序时，将日志中的 Random Seed 传给 `ZK_E2E_SEED`。筛选标签会改变执行集合，随机种子也无法复现网络时序。排查连接失败时，保留客户端首个异常、目标地址和时间，再对照成员状态、Service 和 EndpointSlice。

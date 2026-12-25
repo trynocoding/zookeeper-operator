@@ -66,7 +66,7 @@ var _ = Describe("JAAS client auth", Serial, func() {
 		expectSessionRejection(ctx, cli, "-Dzookeeper.sasl.client=false", "Session closed because client failed to authenticate")
 
 		By("picking up accounts replaced under the same Secret name without a change to the CR")
-		waitReconcilerIdle(ctx)
+		waitForStableReconcile(ctx)
 		old = podUIDs(Default, ctx, name)
 		before := reconciliations(Default, ctx)
 		rotate(ctx)
@@ -139,19 +139,21 @@ func reconciliations(g Gomega, ctx context.Context) int {
 	return total
 }
 
-// waitReconcilerIdle waits until the Operator has stopped reconciling on its own. A
-// finished rollout leaves delayed reconciliations behind, and one of them would pick
-// up a replaced accounts Secret even without a watch for it. The quiet period is
-// longer than any periodic requeue the reconciler schedules.
-func waitReconcilerIdle(ctx context.Context) {
+// Drain rollout retries (at most 10s), then rotate just after the next health
+// check. The next scheduled check is at least 30s away, outside the 10s window
+// in which the Secret watch must trigger reconciliation.
+func waitForStableReconcile(ctx context.Context) {
 	GinkgoHelper()
 	last, quietSince := reconciliations(Default, ctx), time.Now()
-	Eventually(ctx, func(g Gomega, ctx context.Context) time.Duration {
-		if current := reconciliations(g, ctx); current != last {
-			last, quietSince = current, time.Now()
+	Eventually(ctx, func(g Gomega, ctx context.Context) bool {
+		current := reconciliations(g, ctx)
+		if current == last {
+			return false
 		}
-		return time.Since(quietSince)
-	}).WithTimeout(2*time.Minute).WithPolling(poll).Should(BeNumerically(">=", 30*time.Second), "the Operator keeps reconciling a settled cluster")
+		quiet := time.Since(quietSince)
+		last, quietSince = current, time.Now()
+		return quiet >= 15*time.Second
+	}).WithTimeout(2*time.Minute).WithPolling(poll).Should(BeTrue(), "expected a periodic health check after rollout retries settled")
 }
 
 // manageJAASUsers creates the immutable accounts Secret that a CR references. It

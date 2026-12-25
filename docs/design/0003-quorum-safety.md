@@ -16,7 +16,7 @@
 
 | 操作 | 允许推进的顺序 |
 |---|---|
-| 扩容 | 记录下一名成员 ID → 按 ZooKeeper 的加入者配置启动新 Pod → 证明待加入成员已连接并同步 → 以旧版本提交加入 → 确认新版本和新成员的生效状态 → 开始下一名 |
+| 扩容 | 记录下一名成员 ID → 提前收紧 PDB 并等其生效 → 按 ZooKeeper 的加入者配置启动新 Pod → 证明待加入成员已连接并同步 → 以旧版本提交加入 → 确认新版本和新成员的生效状态 → 开始下一名 |
 | 缩容 | 确认 StatefulSet 即将删除的最高 ordinal 与计划一致 → 校验旧集合和新集合的投票余量 → 按版本提交移除 → 等待一次 quorum 写入提交，确认新配置完成交接 → 缩 StatefulSet → 确认目标 Pod 退出 |
 | 停止 | 完成在途成员变更 → 持久记录已提交的成员集合和配置版本 → 缩到零并等待 Pod 退出 |
 | 恢复 | 使用停止时记录的成员集合重建 ZooKeeper quorum → 核对集群仍使用原成员身份 → 处理新的副本目标 |
@@ -61,6 +61,8 @@ Operator 根据已验证的同步投票者计算下限：
 
 PDB 状态异步更新，不能替代 ZooKeeper 的运行时仲裁检查。
 
+从 1 扩到 3 时，第二个 Pod 可能在正式获得投票权前就已 Ready。如果此时 `minAvailable` 仍为 1，Kubernetes 就可能放行对唯一投票者的驱逐。每次增加副本前，Operator 将下限至少提高到下一步的副本数加上匹配选择器的非归属 Pod 数。确认 PDB 的 `observedGeneration` 已追上当前代际、`disruptionsAllowed=0` 且 `disruptedPods` 为空后，才增加 StatefulSet 副本数。即使 Operator 此时离线，新增 Pod 变为 Ready 也不会产生额外驱逐名额。
+
 扩缩容过渡期间使用保守值，状态未知时停止主动滚动和缩容，且不提前放宽预算。用户配置只允许收紧预算。PDB 由 Eviction API 执行。Operator 发起健康 Pod 驱逐时应通过 Eviction API，并处理其他驱逐已占用预算时返回的拒绝。StatefulSet 缩容直接删除 Pod，由成员退出和 quorum 写入门禁保护。[Kubernetes Pod 中断预算](https://kubernetes.io/docs/concepts/workloads/pods/disruptions/#pod-disruption-budgets)
 
 两处显式例外使用带 UID precondition 的 Pod `Delete`，不经过 Eviction API，也不修改 PDB：
@@ -78,7 +80,7 @@ PDB 状态异步更新，不能替代 ZooKeeper 的运行时仲裁检查。
 |---|---|
 | CRD 准入 | 静态 schema（类型、枚举、范围、长度、容量）由 CRD OpenAPI 约束承载；跨字段与不可变校验由 validating webhook 执行，不使用 CEL。CR 中持久卷请求容量只增不减，emptyDir 大小、存储类、访问模式、卷模式和持久化布局创建后保持不变。已有 StatefulSet 的卷模板保持原值，控制器单独扩容 PVC。仅支持文件系统卷。校验启用端口之间的冲突、运维开关组合及未实现的监控开关；PDB 用户下限由 CRD 校验为正数，调谐时只能提高安全下限。保留配置键和值必须经过验证与转义，避免覆盖渲染器管理的 ZooKeeper 属性。`metadata.name` 必须是 DNS-1035 label 且不超过 54 字符；`jvm.extraOptions` 每个元素必须是一个不含空白的参数，拒绝信息不回显值。webhook 不可用时按 `failurePolicy: Fail` 拒绝写入。 |
 | 子资源应用 | 先校验已存在对象的控制者 UID，在确认控制权后才能强制 SSA。无主同名对象报告冲突，接管应为显式操作。保留运行中的静态配置时，仅用校验后的配置内容和 Operator 管理的字段构造 Apply 请求，不提交读出的对象。遇到静态配置错误时，在工作负载资源写入前拒绝。 |
-| 删除与保留 | StatefulSet 和 Pod 删除遵循实际所有者链。PVC 使用稳定、可验证的 CR 归属记录和删除 UID 前置条件，同名、标签前缀及历史卷不足以授权删除。旧 PVC 的身份无法证实则保留并报告。缩容继续保留 PVC；扩容前遇到目标 ordinal 已有 PVC 时，即使是旧 StatefulSet，也必须确认该卷已标记当前 CR UID。 |
+| 删除与保留 | StatefulSet 和 Pod 删除遵循实际所有者链。删除前直接向 API Server 查询 PVC 和 discovery ConfigMap。增删 finalizer 时校验 CR 的 resourceVersion，冲突后重新调谐，保留其他控制器的 finalizer。PVC 使用稳定、可验证的 CR 归属记录和删除 UID 前置条件，同名、标签前缀及历史卷不足以授权删除。旧 PVC 的身份无法证实则保留并报告。缩容继续保留 PVC；扩容前遇到目标 ordinal 已有 PVC 时，即使是旧 StatefulSet，也必须确认该卷已标记当前 CR UID。 |
 | 管理身份 | 同 namespace 的凭据归属必须可验证。监听凭据事件，记录正在使用的凭据版本。丢失或被修改时报告明确条件，等待恢复原凭据。计划轮换需要独立协议，避免凭据变化与成员操作交叉。命名空间作用域部署使用相应范围的 RBAC。AdminServer 默认保留在集群内部。 |
 | 条件 | `Available` 根据可证实的 leader 和投票多数派计算；恢复记录非零且成员数、版本、同步票数或 leader 不符合恢复条件时，`Available=False/RecoveryPending`，`Stopped` 优先。`Degraded` 保留至故障好转或被显式替换，运行时 `ConfigurationReady` 要求所有目标成员已同步且配置匹配。停机且无 Pod 时该条件也为 True。API 接收、已发布 revision 和成员实际生效通过不同状态表达。 |
 
@@ -94,6 +96,8 @@ PDB 状态异步更新，不能替代 ZooKeeper 的运行时仲裁检查。
 | Operator 构造 ZooKeeper 连接地址 | 排除正在删除或没有 IP 的 Pod，保留已有 IP 但仍在启动的 Pod。 |
 | 依次删除 follower 和 leader，滚动修改终止延迟，再执行 `3→5→3` | 同一客户端的会话 ID 和临时节点归属保持不变，预先注册的 Watch 在最后一次写入后仍能触发。成功读写间隔不超过 20 秒，独立客户端能读回最后的值。 |
 | 正在滚动替换一个成员，或已提交移除成员但 StatefulSet 缩容受阻 | 尝试驱逐另一名 Ready 投票成员时，Eviction API 返回 429，拒绝原因指向 PDB。 |
+| 从 1 扩到 3，等 StatefulSet 目标变为 2 后暂停测试环境的 Operator，让第二个 Pod 变为 Ready | 直接读取 ZooKeeper 成员表仍只有一票。PDB 已确认下限 2，驱逐唯一投票者的服务端预演返回 429。恢复 Operator 后逐个加入，原数据可读。 |
+| 集群稳定后仅阻断 Operator 到所有 AdminServer 的连接，保持 Pod Ready | 等待周期巡检。无法确认多数派时 `Available=False`、`Degraded=True`，PDB 阻止驱逐。恢复管理通路后状态和预算自动恢复，检查业务读写。 |
 | `1→2`，以及 `3→5` 时阻塞第 4 个 Pod | Pod 先启动。加入者无法同步时配置版本不前进，第 5 个成员保持未提交。 |
 | `ZoneAware` 从 3 扩到 5，只有三个可用 hostname | 第 4 个 Pod Pending 时，已提交成员仍为原三名，不提前启动第 5 个。补足节点后逐个同步、加入。 |
 | 新建五副本，两个符合条件的 zone，`minDomains=3` | 每区最多调度一个成员，无法形成多数派，`TopologyReady=False`。补足第三个 zone 和足够的独立节点后复查分布与同步状态。 |

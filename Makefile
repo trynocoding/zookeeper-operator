@@ -27,6 +27,18 @@ build: fmt vet
 test:
 	go test ./...
 
+.PHONY: test-envtest
+test-envtest:
+	@set -e; \
+	assets="$${KUBEBUILDER_ASSETS:-}"; \
+	if [[ -z "$$assets" ]]; then \
+		assets=$$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@v0.25.3 use -p path 1.34.1); \
+	fi; \
+	if [[ ! -x "$$assets/kube-apiserver" || ! -x "$$assets/etcd" ]]; then \
+		echo "Missing kube-apiserver or etcd in $$assets" >&2; exit 1; \
+	fi; \
+	KUBEBUILDER_ASSETS="$$assets" go test -count=1 -v ./internal/controller -run '^TestAPIServer$$'
+
 .PHONY: test-e2e
 test-e2e:
 	bash hack/test-e2e.sh

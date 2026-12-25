@@ -22,6 +22,8 @@ jobs:
         with:
           version: v3.19.0
       - run: make fmt vet test generate manifests test-helm
+      - name: Exercise the controller against a Kubernetes 1.34.1 API server
+        run: make test-envtest
       - run: |
           status=$(git status --porcelain=v1 --untracked-files=all)
           if [[ -n "$status" ]]; then

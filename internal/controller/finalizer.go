@@ -39,7 +39,8 @@ func (r *ClusterReconciler) finalize(ctx context.Context, zk *v1alpha1.Zookeeper
 	}
 
 	var pvcs corev1.PersistentVolumeClaimList
-	if err := r.List(ctx, &pvcs, client.InNamespace(zk.Namespace), client.MatchingLabelsSelector{
+	// A cache miss here would release the finalizer with Delete claims left behind.
+	if err := r.liveReader().List(ctx, &pvcs, client.InNamespace(zk.Namespace), client.MatchingLabelsSelector{
 		Selector: labels.SelectorFromSet(build.VolumeClaimLabels(zk)),
 	}); err != nil {
 		return ctrl.Result{}, err
@@ -71,13 +72,7 @@ func (r *ClusterReconciler) finalize(ctx context.Context, zk *v1alpha1.Zookeeper
 			"retained %d PVCs according to storage reclaimPolicy", retained)
 	}
 
-	var cm corev1.ConfigMap
-	err = r.Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.DiscoveryConfigMapName(zk)}, &cm)
-	if err == nil && metav1.IsControlledBy(&cm, zk) {
-		if err := r.Delete(ctx, &cm, deleteUID(&cm)); err != nil && !apierrors.IsNotFound(err) {
-			return ctrl.Result{}, err
-		}
-	} else if err != nil && !apierrors.IsNotFound(err) {
+	if err := r.deleteDiscoveryIfOwned(ctx, zk); err != nil {
 		return ctrl.Result{}, err
 	}
 
@@ -94,7 +89,7 @@ func (r *ClusterReconciler) removeFinalizer(ctx context.Context, zk *v1alpha1.Zo
 	}
 	old := zk.DeepCopy()
 	controllerutil.RemoveFinalizer(zk, build.Finalizer)
-	return r.Patch(ctx, zk, client.MergeFrom(old))
+	return r.Patch(ctx, zk, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
 }
 
 func shouldDeletePVC(zk *v1alpha1.ZookeeperCluster, pvcName string) bool {
