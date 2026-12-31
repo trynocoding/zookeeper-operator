@@ -75,6 +75,9 @@ func TestAPIServer(t *testing.T) {
 	t.Run("protect disruption budget when JAAS accounts are missing", func(t *testing.T) {
 		testMissingJAASAccountsBudget(t, r)
 	})
+	t.Run("protect disruption budget and status when the operator credential is missing", func(t *testing.T) {
+		testMissingSuperUserBudget(t, r)
+	})
 	t.Run("apply disabled ports through server-side apply", func(t *testing.T) { testDisabledPortsApply(t, r) })
 	t.Run("preserve explicit false and zero values through finalizer patches", func(t *testing.T) {
 		testFinalizerPreservesZeroValues(t, r)
@@ -85,6 +88,74 @@ func TestAPIServer(t *testing.T) {
 	t.Run("reject zero termination grace period", func(t *testing.T) {
 		testTerminationGracePeriodMustBePositive(t, r)
 	})
+}
+
+func testMissingSuperUserBudget(t *testing.T, r *ClusterReconciler) {
+	ctx := t.Context()
+	zk := testZk(3)
+	zk.Name = "superuser-budget"
+	zk.Spec.Storage.Data.Size = resource.MustParse("1Gi")
+	if err := r.Create(ctx, zk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcile(ctx, zk); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	key := client.ObjectKeyFromObject(zk)
+	var stored v1alpha1.ZookeeperCluster
+	if err := r.Get(ctx, key, &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Status.Members = []v1alpha1.MemberStatus{
+		{ID: 1, PodName: zk.Name + "-0", Ready: true, Role: v1alpha1.MemberRoleLeader, Synced: true},
+		{ID: 2, PodName: zk.Name + "-1", Ready: true, Role: v1alpha1.MemberRoleFollower, Synced: true},
+		{ID: 3, PodName: zk.Name + "-2", Ready: true, Role: v1alpha1.MemberRoleFollower, Synced: true},
+	}
+	stored.Status.Leader = zk.Name + "-0"
+	stored.Status.ReadyReplicas = 3
+	stored.Status.Replicas = 3
+	stored.Status.Quorum = 2
+	if err := r.Status().Update(ctx, &stored); err != nil {
+		t.Fatal(err)
+	}
+
+	var pdb policyv1.PodDisruptionBudget
+	if err := r.Get(ctx, key, &pdb); err != nil {
+		t.Fatal(err)
+	}
+	if pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.IntValue() != 2 {
+		t.Fatalf("initial budget = %v, want 2", pdb.Spec.MinAvailable)
+	}
+
+	var credential corev1.Secret
+	if err := r.Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.SuperUserSecretName(zk)}, &credential); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Delete(ctx, &credential); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.reconcile(ctx, &stored); err == nil || !strings.Contains(err.Error(), "missing") {
+		t.Fatalf("expected missing credential error, got %v", err)
+	}
+	if err := r.Get(ctx, key, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Status.Members) != 3 || stored.Status.Leader != zk.Name+"-0" ||
+		stored.Status.ReadyReplicas != 3 || stored.Status.Replicas != 3 || stored.Status.Quorum != 2 {
+		t.Fatalf("observed status was cleared: %+v", stored.Status)
+	}
+	if !meta.IsStatusConditionFalse(stored.Status.Conditions, ConditionAvailable) {
+		t.Fatal("Available must be false when observation failed")
+	}
+	if c := meta.FindStatusCondition(stored.Status.Conditions, ConditionAvailable); c == nil || c.Reason != "ObservationFailed" {
+		t.Fatalf("Available condition = %+v", c)
+	}
+	if err := r.Get(ctx, key, &pdb); err != nil {
+		t.Fatal(err)
+	}
+	if pdb.Spec.MinAvailable == nil || pdb.Spec.MinAvailable.IntValue() != 4 {
+		t.Fatalf("budget after observation failure = %v, want 4", pdb.Spec.MinAvailable)
+	}
 }
 
 func testMissingJAASAccountsBudget(t *testing.T, r *ClusterReconciler) {

@@ -162,12 +162,12 @@ type plannedAction struct {
 func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (ctrl.Result, error) {
 	credential, err := r.ensureSuperUser(ctx, zk)
 	if err != nil {
-		return r.fail(ctx, zk, &observed{}, err)
+		return r.failBeforeObservation(ctx, zk, err)
 	}
 
 	obs, err := r.observe(ctx, zk, credential)
 	if err != nil {
-		return r.fail(ctx, zk, &observed{}, err)
+		return r.failBeforeObservation(ctx, zk, err)
 	}
 	if obs.client != nil {
 		defer obs.client.Close()
@@ -180,7 +180,8 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	if !zk.Spec.Operation.Stopped &&
 		(obs.sts == nil || statefulReplicas(obs.sts) == 0 || zk.Status.RecoveryReplicas != 0) {
 		if err := r.checkBootstrapPVCs(ctx, zk); err != nil {
-			return r.fail(ctx, zk, obs, err)
+			floor := disruptionFloor(zk, obs, plan.stsReplicas)
+			return r.failWithProtection(ctx, zk, obs, floor, err)
 		}
 	}
 	deferredMembership := false
@@ -220,6 +221,82 @@ func (r *ClusterReconciler) reconcile(ctx context.Context, zk *v1alpha1.Zookeepe
 	return r.prepareResources(ctx, zk, obs, plan, deferredMembership, credential)
 }
 
+// failBeforeObservation records a failure that happened before a reliable
+// observation of the ensemble. The last observed status must stay visible so
+// an operator credential or API error does not look like an empty cluster.
+// Raise the disruption floor first so the failure itself cannot make voters
+// evictable while the Operator cannot verify quorum.
+func (r *ClusterReconciler) failBeforeObservation(ctx context.Context, zk *v1alpha1.ZookeeperCluster, err error) (ctrl.Result, error) {
+	obs, protectErr := r.observedForProtection(ctx, zk)
+	if protectErr != nil {
+		err = errors.Join(err, protectErr)
+	}
+	if obs.sts != nil && statefulReplicas(obs.sts) > 0 {
+		floor := disruptionFloor(zk, obs, zk.Spec.Replicas)
+		if budgetErr := r.tightenDisruptionBudget(ctx, zk, floor); budgetErr != nil {
+			err = errors.Join(err, budgetErr)
+		}
+	}
+	op := failedOperation(currentOperation(zk), err)
+	if statusErr := r.updateFailureStatus(ctx, zk, op, err); statusErr != nil {
+		return ctrl.Result{}, statusErr
+	}
+	return ctrl.Result{}, err
+}
+
+// observedForProtection collects only the Kubernetes state needed to compute a
+// conservative disruption floor. It deliberately does not dial ZooKeeper: the
+// caller is already handling a failure that prevented normal observation.
+func (r *ClusterReconciler) observedForProtection(ctx context.Context, zk *v1alpha1.ZookeeperCluster) (*observed, error) {
+	obs := &observed{}
+	var sts appsv1.StatefulSet
+	if err := r.liveReader().Get(ctx, client.ObjectKey{Namespace: zk.Namespace, Name: build.Name(zk)}, &sts); err != nil {
+		if apierrors.IsNotFound(err) {
+			return obs, nil
+		}
+		return obs, fmt.Errorf("reading StatefulSet for disruption protection: %w", err)
+	}
+	if !ownedObject(&sts, zk) {
+		return obs, nil
+	}
+	obs.sts = &sts
+	pods, unownedPods, err := r.pods(ctx, zk, &sts)
+	if err != nil {
+		return obs, fmt.Errorf("listing Pods for disruption protection: %w", err)
+	}
+	obs.pods, obs.unownedPods = pods, unownedPods
+	return obs, nil
+}
+
+// protectFailure raises the disruption floor before recording a failure so an
+// error path cannot make serving voters more evictable. It is a no-op when no
+// running StatefulSet exists.
+func (r *ClusterReconciler) protectFailure(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, floor int32, err error) error {
+	if obs != nil && obs.sts != nil && statefulReplicas(obs.sts) > 0 {
+		if budgetErr := r.tightenDisruptionBudget(ctx, zk, floor); budgetErr != nil {
+			err = errors.Join(err, budgetErr)
+		}
+	}
+	return err
+}
+
+// failWithProtection raises the disruption floor before recording a failure.
+func (r *ClusterReconciler) failWithProtection(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, floor int32, err error) (ctrl.Result, error) {
+	return r.fail(ctx, zk, obs, r.protectFailure(ctx, zk, obs, floor, err))
+}
+
+func (r *ClusterReconciler) failWithStatusProtection(
+	ctx context.Context,
+	zk *v1alpha1.ZookeeperCluster,
+	obs *observed,
+	res *build.Resources,
+	op v1alpha1.OperationStatus,
+	floor int32,
+	err error,
+) (ctrl.Result, error) {
+	return r.failWithStatus(ctx, zk, obs, res, op, r.protectFailure(ctx, zk, obs, floor, err))
+}
+
 func (r *ClusterReconciler) prepareResources(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, plan plannedAction, deferredMembership bool, credential operatorCredential) (ctrl.Result, error) {
 	seed, err := r.seed(zk, obs)
 	if err != nil {
@@ -240,10 +317,7 @@ func (r *ClusterReconciler) prepareResources(ctx context.Context, zk *v1alpha1.Z
 	}
 	jaasSecret, err := r.ensureServerJAAS(ctx, zk, credential)
 	if err != nil {
-		if obs.sts != nil && statefulReplicas(obs.sts) > 0 {
-			err = errors.Join(err, r.tightenDisruptionBudget(ctx, zk, floor))
-		}
-		return r.fail(ctx, zk, obs, err)
+		return r.failWithProtection(ctx, zk, obs, floor, err)
 	}
 	res, err := build.Build(build.BuildInput{
 		Cluster:         zk,
@@ -259,7 +333,7 @@ func (r *ClusterReconciler) prepareResources(ctx context.Context, zk *v1alpha1.Z
 	})
 	if err != nil {
 		r.Recorder.Event(zk, corev1.EventTypeWarning, "InvalidConfiguration", err.Error())
-		return r.fail(ctx, zk, obs, fmt.Errorf("building resources: %w", err))
+		return r.failWithProtection(ctx, zk, obs, floor, fmt.Errorf("building resources: %w", err))
 	}
 
 	if joinSeed := r.joinSeed(zk, obs); joinSeed != "" {
@@ -275,7 +349,7 @@ func (r *ClusterReconciler) prepareResources(ctx context.Context, zk *v1alpha1.Z
 	if obs.sts != nil && (plan.kind != actionNone || zk.Spec.Operation.Stopped) &&
 		!(rollback && !zk.Spec.Operation.Stopped) {
 		if err := r.keepRunningRevision(ctx, zk, obs.sts, res, plan.stsReplicas == 0); err != nil {
-			return r.fail(ctx, zk, obs, err)
+			return r.failWithProtection(ctx, zk, obs, floor, err)
 		}
 	}
 	publishedRevision := desiredRevision
@@ -286,12 +360,25 @@ func (r *ClusterReconciler) prepareResources(ctx context.Context, zk *v1alpha1.Z
 }
 
 func (r *ClusterReconciler) applyPlan(ctx context.Context, zk *v1alpha1.ZookeeperCluster, obs *observed, plan plannedAction, deferredMembership bool, res *build.Resources, floor int32, publishedRevision string) (ctrl.Result, error) {
+	// Manual approval blocks every resource mutation and membership side effect
+	// for the new revision, including a Shrink confirmation write.
+	if obs.sts != nil && statefulReplicas(obs.sts) > 0 &&
+		zk.Spec.Upgrade.Strategy == v1alpha1.UpgradeStrategyManual &&
+		obs.sts.Spec.Template.Annotations[build.RevisionAnnotation] != res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation] {
+		hash := planHash(zk, res)
+		if !upgradeApproved(zk, hash) {
+			op := startOperation(currentOperation(zk), v1alpha1.OperationTypeUpgrade, v1alpha1.OperationPhaseWaitingForApproval,
+				"manual upgrade waiting for annotation "+build.ApproveUpgradeAnnotation+"="+hash)
+			op.PlanHash = hash
+			return ctrl.Result{RequeueAfter: requeueNormal}, r.updateStatus(ctx, zk, obs, res, op)
+		}
+	}
 	membershipGateDeferred := false
 	if obs.sts != nil && statefulReplicas(obs.sts) > 0 && plan.stsReplicas > 0 &&
 		(plan.kind == actionResize || plan.kind == actionShrink || plan.kind == actionAddMember || plan.kind == actionRemoveMember) {
 		protected, err := r.membershipDisruptionsBlocked(ctx, zk, res.PodDisruptionBudget)
 		if err != nil {
-			return r.fail(ctx, zk, obs, err)
+			return r.failWithProtection(ctx, zk, obs, floor, err)
 		}
 		if !protected {
 			plan.kind = actionWait
@@ -308,24 +395,13 @@ func (r *ClusterReconciler) applyPlan(ctx context.Context, zk *v1alpha1.Zookeepe
 					"waiting for the removed configuration to be confirmed")
 				return ctrl.Result{RequeueAfter: requeueFast}, r.updateStatus(ctx, zk, obs, res, op)
 			}
-			return r.fail(ctx, zk, obs, fmt.Errorf("waiting for removed member configuration to commit: %w", err))
-		}
-	}
-	if obs.sts != nil && statefulReplicas(obs.sts) > 0 &&
-		zk.Spec.Upgrade.Strategy == v1alpha1.UpgradeStrategyManual &&
-		obs.sts.Spec.Template.Annotations[build.RevisionAnnotation] != res.StatefulSet.Spec.Template.Annotations[build.RevisionAnnotation] {
-		hash := planHash(zk, res)
-		if !upgradeApproved(zk, hash) {
-			op := startOperation(currentOperation(zk), v1alpha1.OperationTypeUpgrade, v1alpha1.OperationPhaseWaitingForApproval,
-				"manual upgrade waiting for annotation "+build.ApproveUpgradeAnnotation+"="+hash)
-			op.PlanHash = hash
-			return ctrl.Result{RequeueAfter: requeueNormal}, r.updateStatus(ctx, zk, obs, res, op)
+			return r.failWithProtection(ctx, zk, obs, floor, fmt.Errorf("waiting for removed member configuration to commit: %w", err))
 		}
 	}
 	if obs.sts != nil && zk.Status.RecoveryReplicas == 0 && !zk.Spec.Operation.Stopped &&
 		plan.stsReplicas > statefulReplicas(obs.sts) {
 		if err := r.checkScaleUpPVCs(ctx, zk, obs.sts, statefulReplicas(obs.sts), plan.stsReplicas); err != nil {
-			return r.fail(ctx, zk, obs, err)
+			return r.failWithProtection(ctx, zk, obs, floor, err)
 		}
 	}
 	if err := r.reconcileStorage(ctx, zk, obs, res.StatefulSet); err != nil {
@@ -343,7 +419,7 @@ func (r *ClusterReconciler) applyPlan(ctx context.Context, zk *v1alpha1.Zookeepe
 		return r.fail(ctx, zk, obs, errors.Join(err, budgetErr))
 	}
 	if err := r.apply(ctx, zk, res); err != nil {
-		return r.fail(ctx, zk, obs, err)
+		return r.failWithProtection(ctx, zk, obs, floor, err)
 	}
 
 	// A failed revision can leave a pod that will never sync. Once a known-good
@@ -374,8 +450,7 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 		op = waitOperation(op, plan.message)
 		result.RequeueAfter = requeueNormal
 	case actionResize:
-		op = startOperation(op, v1alpha1.OperationTypeScaleUp, v1alpha1.OperationPhaseScaling,
-			fmt.Sprintf("waiting for StatefulSet to reach %d replicas", plan.stsReplicas))
+		op = resizeOperation(zk, plan, op)
 		result.RequeueAfter = requeueFast
 	case actionShrink:
 		op = startOperation(op, v1alpha1.OperationTypeScaleDown, v1alpha1.OperationPhaseScaling,
@@ -387,7 +462,8 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 
 	case actionAddMember:
 		if obs.client == nil {
-			return r.fail(ctx, zk, obs, fmt.Errorf("cannot add member: ensemble is unreachable"))
+			return r.failWithProtection(ctx, zk, obs, disruptionFloor(zk, obs, plan.stsReplicas),
+				fmt.Errorf("cannot add member: ensemble is unreachable"))
 		}
 		op = startOperation(op, v1alpha1.OperationTypeScaleUp, v1alpha1.OperationPhaseReconfiguring,
 			fmt.Sprintf("adding member %d (%s)", plan.member.ID, plan.member.Host))
@@ -399,7 +475,8 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 				break
 			}
 			r.Recorder.Eventf(zk, corev1.EventTypeWarning, "ReconfigFailed", "add member %d: %v", plan.member.ID, err)
-			return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("adding member %d: %w", plan.member.ID, err))
+			return r.failWithStatusProtection(ctx, zk, obs, res, op,
+				disruptionFloor(zk, obs, plan.stsReplicas), fmt.Errorf("adding member %d: %w", plan.member.ID, err))
 		}
 		r.Recorder.Eventf(zk, corev1.EventTypeNormal, "MemberAdded", "added ZooKeeper member %d", plan.member.ID)
 		// Re-read the config so the status reflects the new version immediately.
@@ -411,7 +488,8 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 
 	case actionRemoveMember:
 		if obs.client == nil {
-			return r.fail(ctx, zk, obs, fmt.Errorf("cannot remove member: ensemble is unreachable"))
+			return r.failWithProtection(ctx, zk, obs, disruptionFloor(zk, obs, plan.stsReplicas),
+				fmt.Errorf("cannot remove member: ensemble is unreachable"))
 		}
 		op = startOperation(op, v1alpha1.OperationTypeScaleDown, v1alpha1.OperationPhaseReconfiguring,
 			fmt.Sprintf("removing member %d", plan.removeID))
@@ -423,7 +501,8 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 				break
 			}
 			r.Recorder.Eventf(zk, corev1.EventTypeWarning, "ReconfigFailed", "remove member %d: %v", plan.removeID, err)
-			return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("removing member %d: %w", plan.removeID, err))
+			return r.failWithStatusProtection(ctx, zk, obs, res, op,
+				disruptionFloor(zk, obs, plan.stsReplicas), fmt.Errorf("removing member %d: %w", plan.removeID, err))
 		}
 		r.Recorder.Eventf(zk, corev1.EventTypeNormal, "MemberRemoved", "removed ZooKeeper member %d", plan.removeID)
 		if cfg, err := obs.client.Config(ctx); err == nil {
@@ -457,7 +536,8 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 					result.RequeueAfter = requeueFast
 					break
 				}
-				return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("deleting pod %s: %w", victim.Name, err))
+				return r.failWithStatusProtection(ctx, zk, obs, res, op,
+					disruptionFloor(zk, obs, plan.stsReplicas), fmt.Errorf("deleting pod %s: %w", victim.Name, err))
 			}
 			r.Recorder.Eventf(zk, corev1.EventTypeWarning, "PodDirectRestart",
 				"deleted ZooKeeper pod %s directly (PDB bypass)", victim.Name)
@@ -475,7 +555,8 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 				result.RequeueAfter = requeueFast
 				break
 			} else if err != nil {
-				return r.failWithStatus(ctx, zk, obs, res, op, fmt.Errorf("evicting pod %s: %w", victim.Name, err))
+				return r.failWithStatusProtection(ctx, zk, obs, res, op,
+					disruptionFloor(zk, obs, plan.stsReplicas), fmt.Errorf("evicting pod %s: %w", victim.Name, err))
 			}
 		}
 		logger.Info("restarting ZooKeeper pod", "pod", victim.Name, "role", roleOf(obs, victim.Name))
@@ -529,6 +610,16 @@ func (r *ClusterReconciler) executePlan(ctx context.Context, zk *v1alpha1.Zookee
 		return ctrl.Result{}, err
 	}
 	return result, nil
+}
+
+// resizeOperation labels a StatefulSet replica change. Stopping the cluster
+// uses the same resize(0) plan, but must not be presented as a ScaleUp operation.
+func resizeOperation(zk *v1alpha1.ZookeeperCluster, plan plannedAction, op v1alpha1.OperationStatus) v1alpha1.OperationStatus {
+	if zk.Spec.Operation.Stopped && plan.stsReplicas == 0 {
+		return startOperation(op, v1alpha1.OperationTypeNone, v1alpha1.OperationPhaseScaling, "scaling down to zero")
+	}
+	return startOperation(op, v1alpha1.OperationTypeScaleUp, v1alpha1.OperationPhaseScaling,
+		fmt.Sprintf("waiting for StatefulSet to reach %d replicas", plan.stsReplicas))
 }
 
 func (r *ClusterReconciler) checkpoint(ctx context.Context, zk *v1alpha1.ZookeeperCluster, update func(*v1alpha1.ZookeeperClusterStatus)) (ctrl.Result, error) {
