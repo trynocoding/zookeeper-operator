@@ -216,6 +216,14 @@ func TestDisruptionFloorBlocksNotReadyEvictionWithoutVerifiedQuorum(t *testing.T
 	}
 }
 
+func TestDisruptionFloorWithoutCommittedConfiguration(t *testing.T) {
+	zk := testZk(3)
+	obs := &observed{sts: testSts(3), unownedPods: 1}
+	if got := disruptionFloor(zk, obs, 3); got != 5 {
+		t.Fatalf("disruption floor = %d, want 5 while the committed configuration is unknown", got)
+	}
+}
+
 func TestDisruptionFloorIgnoresTerminatingPod(t *testing.T) {
 	r := &ClusterReconciler{ClusterDomain: "cluster.local"}
 	zk := testZk(3)

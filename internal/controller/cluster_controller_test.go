@@ -25,6 +25,23 @@ func TestTemplateUsesDigestRejectsDuplicateOverride(t *testing.T) {
 	}
 }
 
+func TestResizeOperationLabelsStopWithoutScaleUp(t *testing.T) {
+	zk := testZk(3)
+	zk.Spec.Operation.Stopped = true
+	stopped := resizeOperation(zk, plannedAction{kind: actionResize, stsReplicas: 0}, v1alpha1.OperationStatus{})
+	if stopped.Type != v1alpha1.OperationTypeNone || stopped.Phase != v1alpha1.OperationPhaseScaling ||
+		stopped.Message != "scaling down to zero" {
+		t.Fatalf("stop resize operation = %+v", stopped)
+	}
+
+	zk.Spec.Operation.Stopped = false
+	resize := resizeOperation(zk, plannedAction{kind: actionResize, stsReplicas: 2}, v1alpha1.OperationStatus{})
+	if resize.Type != v1alpha1.OperationTypeScaleUp || resize.Phase != v1alpha1.OperationPhaseScaling ||
+		resize.Message != "waiting for StatefulSet to reach 2 replicas" {
+		t.Fatalf("scale-up resize operation = %+v", resize)
+	}
+}
+
 func TestWaitOperationPreservesActiveOperation(t *testing.T) {
 	started := metav1.Now()
 	op := v1alpha1.OperationStatus{

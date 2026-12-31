@@ -57,6 +57,75 @@ func (r *ClusterReconciler) failWithStatus(
 	return ctrl.Result{}, err
 }
 
+func (r *ClusterReconciler) updateFailureStatus(
+	ctx context.Context,
+	zk *v1alpha1.ZookeeperCluster,
+	op v1alpha1.OperationStatus,
+	err error,
+) error {
+	status := statusAfterObservationFailure(zk, op, err)
+	if reflect.DeepEqual(zk.Status, status) {
+		return nil
+	}
+	old := zk.DeepCopy()
+	zk.Status = status
+	return r.Status().Patch(ctx, zk, client.MergeFromWithOptions(old, client.MergeFromWithOptimisticLock{}))
+}
+
+// statusAfterObservationFailure updates failure conditions without replacing
+// the last successfully observed membership and runtime fields with zeroes.
+func statusAfterObservationFailure(
+	zk *v1alpha1.ZookeeperCluster,
+	op v1alpha1.OperationStatus,
+	err error,
+) v1alpha1.ZookeeperClusterStatus {
+	status := zk.Status
+	status.ObservedGeneration = zk.Generation
+	status.Operation = normalizeOperation(op)
+	status.Selector = labels.SelectorFromSet(build.SelectorLabels(zk)).String()
+
+	conditions := append([]metav1.Condition(nil), zk.Status.Conditions...)
+	message := err.Error()
+	meta.SetStatusCondition(&conditions, metav1.Condition{
+		Type:               ConditionAvailable,
+		Status:             metav1.ConditionFalse,
+		Reason:             "ObservationFailed",
+		Message:            "cannot verify ensemble state: " + message,
+		ObservedGeneration: zk.Generation,
+	})
+	meta.SetStatusCondition(&conditions, metav1.Condition{
+		Type:               ConditionProgressing,
+		Status:             metav1.ConditionTrue,
+		Reason:             "ObservationFailed",
+		Message:            message,
+		ObservedGeneration: zk.Generation,
+	})
+	meta.SetStatusCondition(&conditions, metav1.Condition{
+		Type:               ConditionDegraded,
+		Status:             metav1.ConditionTrue,
+		Reason:             "OperationFailed",
+		Message:            message,
+		ObservedGeneration: zk.Generation,
+	})
+	// Workload conditions from an older generation cannot describe the
+	// current spec when observation failed; mark them unknown instead of
+	// carrying a stale True forward.
+	for _, typ := range []string{ConditionConfigurationReady, ConditionTopologyReady} {
+		if c := meta.FindStatusCondition(conditions, typ); c != nil && c.ObservedGeneration != zk.Generation {
+			meta.SetStatusCondition(&conditions, metav1.Condition{
+				Type:               typ,
+				Status:             metav1.ConditionUnknown,
+				Reason:             "ObservationFailed",
+				Message:            "cannot verify " + typ + " while observation fails: " + message,
+				ObservedGeneration: zk.Generation,
+			})
+		}
+	}
+	markUnobservedStorage(zk, &conditions)
+	status.Conditions = conditions
+	return status
+}
+
 func (r *ClusterReconciler) computeStatus(
 	zk *v1alpha1.ZookeeperCluster,
 	obs *observed,

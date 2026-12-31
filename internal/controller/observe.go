@@ -192,7 +192,12 @@ func disruptionFloor(zk *v1alpha1.ZookeeperCluster, obs *observed, desired int32
 		return v1alpha1.Quorum(zk.Spec.Replicas)
 	}
 	current := statefulReplicas(obs.sts)
-	if obs.config == nil || current != desired || votingSize(obs.config) != current || hasExcessPods(obs, current) {
+	if obs.config == nil {
+		// Quorum is unverified. Keep the floor out of reach even if every
+		// expected pod becomes Ready, matching the headroom < 0 branch below.
+		return max(current, int32(len(obs.pods))) + obs.unownedPods + 1
+	}
+	if current != desired || votingSize(obs.config) != current || hasExcessPods(obs, current) {
 		// Until convergence, do not let voluntary disruptions consume votes
 		// required for the pending membership or workload transition.
 		return max(current, int32(len(obs.pods)), v1alpha1.Quorum(votingSize(obs.config))) + obs.unownedPods
