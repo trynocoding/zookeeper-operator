@@ -202,14 +202,14 @@ func testMissingJAASAccountsBudget(t *testing.T, r *ClusterReconciler) {
 	}
 
 	reconcileMissingAccounts()
-	budget := readBudget(3)
-	higher := intstr.FromInt(4)
+	budget := readBudget(4)
+	higher := intstr.FromInt(5)
 	budget.Spec.MinAvailable = &higher
 	if err := r.Update(ctx, budget); err != nil {
 		t.Fatal(err)
 	}
 	reconcileMissingAccounts()
-	readBudget(4)
+	readBudget(5)
 	var after appsv1.StatefulSet
 	if err := r.Get(ctx, key, &after); err != nil {
 		t.Fatal(err)
